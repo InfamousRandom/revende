@@ -52,15 +52,15 @@ pantalla) → Guardado en inventario.
 - [x] Pantallas con datos de ejemplo (solo en desarrollo, con aviso visible): inventario, ficha,
       historial, estadísticas, búsqueda por texto y escaneo simulado.
 - [x] Logo e ícono propios de Revende (ícono, ícono adaptable de Android, splash y favicon).
-- [ ] Worker: emparejamiento por código.
+- [x] Worker: emparejamiento por código.
   - [x] **(Pablo)** Guardar el código en Cloudflare como Secret `REVENDE_DISPOSITIVO`.
   - [x] Las rutas aceptan el código en el encabezado `x-revende-dispositivo` o, mientras exista la
         web actual, el mismo origen (`verificarAcceso` en `worker/util.js`). `GET /api/emparejar`.
   - [x] Bloqueo de 15 minutos tras 5 códigos incorrectos seguidos desde la misma IP.
   - [x] La app pide el código la primera vez y lo guarda cifrado (`expo-secure-store`).
   - [x] Worker publicado (2026-10-19).
-  - [ ] Si el Worker responde 401 en uso normal, volver a la pantalla de emparejar.
-- [ ] Generar el APK.
+  - [x] Si el Worker responde 401 en uso normal, volver a la pantalla de emparejar.
+- [x] Generar el APK (versión 4 del 2026-10-20, con actualizaciones sin recompilar).
   - [x] **(Pablo)** Crear cuenta gratis en expo.dev (compila el APK en la nube).
   - [x] Perfil de compilación `apk` en `movil/eas.json`.
   - [x] **(Pablo)** Primer APK compilado e instalado (2026-10-19); emparejó con su código.
@@ -74,7 +74,7 @@ Terminado cuando: el APK se instala, se empareja con el código y muestra las 5 
 - [x] Worker: columna `situacion` (4 estados; la web sigue con `estado`), `marca`, `portada_id` y
       `fotos` en cada operación; rutas de fotos en `worker/fotos.js` (subir, ver, portada, borrar);
       al borrar una operación se borran sus fotos de R2. CSV incluye `fecha_descartado`.
-- [ ] Fotos en Cloudflare R2.
+- [x] Fotos en Cloudflare R2.
   - [x] Bucket R2 `revende-fotos` creado (2026-10-19) y binding `FOTOS_ARTICULOS` en `wrangler.jsonc`.
 - [x] Inventario con pestañas En inventario / Publicado / Vendido / Descartado, en cuadrícula de 2
       columnas (foto, nombre, precio de compra), con datos reales de D1 y "jalar para actualizar".
@@ -101,7 +101,7 @@ Terminado cuando: registrar una compra con foto toma menos de 30 segundos y el h
 - [x] Búsqueda por texto (nombre y/o modelo) en Buscar y "¿No es? Corrige el nombre" en el resultado.
 - [x] Catálogo de Mercado Libre en el Worker (`worker/catalogo.js`):
   - [x] **(Pablo)** Crear la app en developers.mercadolibre.com.mx (hecho el 2026-10-19).
-  - [ ] **(Pablo)** Guardar `ML_CLIENT_ID` y `ML_CLIENT_SECRET` en Cloudflare como Secrets
+  - [x] **(Pablo)** Guardar `ML_CLIENT_ID` y `ML_CLIENT_SECRET` en Cloudflare como Secrets
         (en local ya están en `.dev.vars`). Sin ellos la app funciona, pero sin catálogo ni año.
   - [x] Token de app con `client_credentials` (6 h), guardado en KV y renovado solo.
   - [x] `GET /api/catalogo?q=` → nombre oficial, marca, modelo, color, año e imagen, en cache 24 h;
@@ -196,7 +196,7 @@ orden que eligió Pablo:
       precio fijo con envío a México; eBay convierte a pesos y traduce títulos. Accesorios y precios
       raros marcados (no cuentan para el rango). En el resultado, sección "Referencia internacional"
       aparte, sin contar para la calculadora. Requiere la exención de borrado de cuentas (ya aprobada).
-- [ ] Claves `EBAY_CLIENT_ID` y `EBAY_CLIENT_SECRET` en Cloudflare.
+- [x] Claves `EBAY_CLIENT_ID` y `EBAY_CLIENT_SECRET` en Cloudflare (2026-10-20).
 
 ## Pendientes por decidir
 

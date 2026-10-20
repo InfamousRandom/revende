@@ -96,8 +96,8 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
 | `GEMINI_API_KEY` | Gemini (ruta inactiva) | Configurado |
 | `SERPAPI_KEY` | Google Shopping y Google Lens vía SerpApi | Configurado |
 | `REVENDE_DISPOSITIVO` | Código para emparejar la app nativa | Configurado |
-| `ML_CLIENT_ID`, `ML_CLIENT_SECRET` | Catálogo de Mercado Libre (app propia de Pablo) | Pendiente en Cloudflare |
-| `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API, keyset Production (cuenta de Pablo) | Pendiente en Cloudflare |
+| `ML_CLIENT_ID`, `ML_CLIENT_SECRET` | Catálogo de Mercado Libre (app propia de Pablo) | Configurado |
+| `EBAY_CLIENT_ID`, `EBAY_CLIENT_SECRET` | eBay Browse API, keyset Production (cuenta de Pablo) | Configurado |
 
 ## Decisiones tomadas (y por qué)
 
