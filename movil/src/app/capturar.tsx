@@ -1,6 +1,6 @@
 import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { Image } from 'expo-image';
 import { Camera, FlaskConical, Grid3x3, Images, Layers, PencilLine, RefreshCw, Search, X } from 'lucide-react-native';
 import { useRef, useState } from 'react';
@@ -29,6 +29,9 @@ const MAX_FOTOS = 5;
 
 /** Cámara a pantalla completa (estilo SellRaze): foto para identificar o lectura de código de barras. */
 export default function Capturar() {
+  // Desde un resultado aproximado: falta la foto de la etiqueta del mismo artículo.
+  const previo = useLocalSearchParams<{ foto?: string; extra?: string }>();
+  const paraEtiqueta = Boolean(previo.foto);
   const theme = useTheme();
   const [permiso, pedirPermiso] = useCameraPermissions();
   const camara = useRef<CameraView>(null);
@@ -71,6 +74,14 @@ export default function Capturar() {
   };
 
   const agregarFotos = (uris: string[]) => {
+    if (previo.foto) {
+      let antes: string[] = [];
+      try {
+        antes = previo.extra ? (JSON.parse(previo.extra) as string[]) : [];
+      } catch {}
+      irAResultado({ foto: previo.foto, extra: JSON.stringify([...antes, ...uris].slice(1 - MAX_FOTOS)) });
+      return;
+    }
     const espacio = MAX_FOTOS - fotos.length;
     if (espacio <= 0) return avisarAgregado(`Máximo ${MAX_FOTOS} fotos por artículo`);
     const nuevas = uris.slice(0, espacio);
@@ -144,7 +155,9 @@ export default function Capturar() {
     );
   }
 
-  const ayuda = MODOS.find((m) => m.id === modo)?.ayuda ?? '';
+  const ayuda = paraEtiqueta
+    ? 'Acércate a la etiqueta del modelo. Suele estar abajo o atrás.'
+    : (MODOS.find((m) => m.id === modo)?.ayuda ?? '');
 
   return (
     <View style={[styles.contenedor, { backgroundColor: '#000' }]}>
@@ -272,7 +285,7 @@ export default function Capturar() {
           </View>
 
           <View style={styles.modos} accessibilityRole="tablist">
-            {MODOS.map((m) => (
+            {(paraEtiqueta ? [] : MODOS).map((m) => (
               <Pressable
                 key={m.id}
                 accessibilityRole="tab"

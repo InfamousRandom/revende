@@ -1,12 +1,13 @@
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Calculator, ExternalLink, Globe, History, Search, Store, TrendingDown, TrendingUp, WifiOff, X } from 'lucide-react-native';
+import { BadgeCheck, Calculator, ExternalLink, Globe, History, Search, Store, TrendingDown, TrendingUp, WifiOff, X } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CampoBusqueda } from '@/components/campo-busqueda';
 import { CampoPesos, Hoja } from '@/components/hoja';
+import { ElegirModelo } from '@/components/elegir-modelo';
 import { TarjetaAutenticidad, TarjetaInsight } from '@/components/ia';
 import { PantallaVacia } from '@/components/pantalla-vacia';
 import { ThemedText } from '@/components/themed-text';
@@ -16,34 +17,54 @@ import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/the
 import * as api from '@/datos/api';
 import type { CapturaApi, OfertaApi } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
-import { PASOS, useBusqueda, type Entrada, type Resultado as DatosResultado } from '@/datos/busqueda';
-import { precioDeReventa, veredicto, type Veredicto } from '@/datos/decision';
+import { completarResultado, PASOS, useBusqueda, type Entrada, type Resultado as DatosResultado } from '@/datos/busqueda';
+import { precioDeReventa } from '@/datos/decision';
 import { fechaCorta, pesos } from '@/datos/formato';
 import { guardarPendiente, leerPendiente } from '@/datos/pendientes';
-import { NOMBRE_CONDICION, type Condicion } from '@/datos/tipos';
+import { leerElemento } from '@/datos/lote';
+import { NOMBRE_CONDICION, NOMBRE_VERIFICADO, type Condicion } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
 const VISIBLES = 6;
+
+type Parametros = {
+  consulta?: string;
+  codigo?: string;
+  foto?: string;
+  extra?: string;
+  /** Cuál aparato de la foto, si se ven varios. */
+  objeto?: string;
+  pendiente?: string;
+  lote?: string;
+};
+
+// Buscar otro nombre sin perder las fotos ya tomadas (se guardan con el artículo si se compra).
+function corregirNombre(consulta: string, foto?: string | null, extra?: string) {
+  router.setParams({ consulta, foto: foto ?? undefined, extra, codigo: undefined, objeto: undefined, pendiente: undefined });
+}
 
 /**
  * Resultado de una búsqueda por foto (`foto`), código de barras (`codigo`) o texto (`consulta`).
  * Nunca muestra un precio sin su fuente.
  */
 export default function Resultado() {
-  const p = useLocalSearchParams<{ consulta?: string; codigo?: string; foto?: string; extra?: string; pendiente?: string }>();
+  const p = useLocalSearchParams<Parametros>();
+  // Artículo del lote: se ve lo que ya se buscó; el modelo se confirma en la lista del lote.
+  const delLote = p.lote ? leerElemento(p.lote)?.resultado : undefined;
+  if (delLote) return <VistaResultado r={delLote} entrada={{ tipo: 'texto', consulta: delLote.nombre }} soloVer />;
   // Búsqueda guardada sin señal que ya se hizo: se muestra su resultado sin volver a buscar.
   const guardada = p.pendiente ? leerPendiente(p.pendiente) : undefined;
   if (guardada?.resultado) {
     const extraGuardado = guardada.entrada.tipo === 'foto' ? JSON.stringify(guardada.entrada.extra ?? []) : undefined;
-    return <VistaResultado r={guardada.resultado} entrada={guardada.entrada} extra={extraGuardado} />;
+    return <VistaResultado r={completarResultado(guardada.resultado)} entrada={guardada.entrada} extra={extraGuardado} />;
   }
   const entrada: Entrada = p.consulta
     ? { tipo: 'texto', consulta: p.consulta }
     : p.codigo
       ? { tipo: 'codigo', codigo: p.codigo }
-      : { tipo: 'foto', uri: p.foto ?? '', extra: leerExtra(p.extra) };
+      : { tipo: 'foto', uri: p.foto ?? '', extra: leerExtra(p.extra), objeto: Number(p.objeto) || 0 };
   const clave = p.consulta ?? p.codigo ?? p.foto ?? '';
-  return <Flujo key={`${entrada.tipo}:${clave}`} entrada={entrada} extra={p.extra} />;
+  return <Flujo key={`${entrada.tipo}:${clave}:${p.objeto ?? ''}:${p.consulta ? '' : (p.extra ?? '')}`} entrada={entrada} foto={p.foto} extra={p.extra} />;
 }
 
 function leerExtra(extra?: string): string[] {
@@ -54,13 +75,14 @@ function leerExtra(extra?: string): string[] {
   }
 }
 
-function Flujo({ entrada, extra }: { entrada: Entrada; extra?: string }) {
+function Flujo({ entrada, foto, extra }: { entrada: Entrada; foto?: string; extra?: string }) {
   const { sonDeEjemplo } = useArticulos();
   const { paso, resultado, error, sinConexion } = useBusqueda(entrada, sonDeEjemplo);
 
   if (error) return <Falla error={error} entrada={entrada} sinConexion={sinConexion} />;
   if (!resultado) return <Procesando entrada={entrada} paso={paso} />;
-  return <VistaResultado r={resultado} entrada={entrada} extra={extra} />;
+  // Al corregir el nombre se busca por texto, pero la foto sigue siendo la del artículo.
+  return <VistaResultado r={resultado.foto || !foto ? resultado : { ...resultado, foto }} entrada={entrada} extra={extra} />;
 }
 
 function Procesando({ entrada, paso }: { entrada: Entrada; paso: number }) {
@@ -111,7 +133,7 @@ function Falla({ error, entrada, sinConexion }: { error: string; entrada: Entrad
           etiqueta="Escribir el nombre o modelo"
           placeholder="Escribe el nombre o modelo"
           valorInicial={entrada.tipo === 'texto' ? entrada.consulta : ''}
-          onBuscar={(consulta) => router.setParams({ consulta, codigo: undefined, foto: undefined })}
+          onBuscar={(consulta) => corregirNombre(consulta, entrada.tipo === 'foto' ? entrada.uri : null, entrada.tipo === 'foto' ? JSON.stringify(entrada.extra ?? []) : undefined)}
         />
       </View>
     </SafeAreaView>
@@ -135,7 +157,7 @@ function BarraSuperior() {
   );
 }
 
-function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Entrada; extra?: string }) {
+function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResultado; entrada: Entrada; extra?: string; soloVer?: boolean }) {
   const theme = useTheme();
   const { sonDeEjemplo } = useArticulos();
 
@@ -148,9 +170,25 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
   const [venta, setVenta] = useState(reventa ? String(reventa.precio) : '');
   const [ganancia, setGanancia] = useState('800');
   const [piden, setPiden] = useState('');
+  const [verificado, setVerificado] = useState(r.verificado);
+  const [eligiendo, setEligiendo] = useState(false);
   const maximo = (Number(venta) || 0) - (Number(ganancia) || 0);
-  const decision = veredicto(Number(venta) || 0, maximo, Number(piden) || 0);
+  const quedaria = Number(venta) > 0 && Number(piden) > 0 ? Number(venta) - Number(piden) : null;
   const fuenteVenta = reventa && String(reventa.precio) === venta ? reventa.fuente : 'Escribe en cuánto lo venderías';
+
+  const fotoOriginal = entrada.tipo === 'foto' ? entrada.uri : r.foto;
+
+  // El mismo nombre solo se confirma; otro distinto recalcula los precios y se recuerda para la próxima.
+  const elegirModelo = (nombre: string) => {
+    setEligiendo(false);
+    if (nombre.toLowerCase() === r.nombre.toLowerCase()) return setVerificado('confirmado');
+    if (r.origen === 'ia' && !sonDeEjemplo) void api.guardarCorreccion(r.nombre, nombre);
+    corregirNombre(nombre, r.foto, extra);
+  };
+  const leerLaEtiqueta = () => {
+    setEligiendo(false);
+    router.replace({ pathname: '/capturar', params: { foto: fotoOriginal ?? '', extra: extra ?? '' } });
+  };
 
   const comprar = () =>
     router.push({
@@ -163,6 +201,7 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
         precio: piden,
         foto: r.foto ?? '',
         extra: extra ?? '',
+        verificado: verificado ?? '',
       },
     });
 
@@ -173,11 +212,13 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
       <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
         {sonDeEjemplo ? <AvisoEjemplo /> : null}
 
-        <CampoBusqueda
-          etiqueta="Corregir el nombre o modelo"
-          placeholder="¿No es? Corrige el nombre"
-          onBuscar={(consulta) => router.setParams({ consulta, codigo: undefined, foto: undefined })}
-        />
+        {soloVer || !verificado ? null : (
+          <CampoBusqueda
+            etiqueta="Corregir el nombre o modelo"
+            placeholder="¿No es? Corrige el nombre"
+            onBuscar={elegirModelo}
+          />
+        )}
 
         <Tarjeta style={styles.sugerencia}>
           {r.foto ? (
@@ -186,8 +227,13 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
             <Miniatura categoria={null} tamano="chica" />
           )}
           <View style={{ flex: 1, gap: Spacing.xs }}>
-            <Destacado texto={origenTexto(r.origen)} />
+            {verificado ? r.foto || r.origen !== 'texto' ? <Verificado /> : <Destacado texto="BUSCADO" /> : <Destacado texto="APROXIMADO" />}
             <ThemedText type="cuerpoFuerte">{r.nombre}</ThemedText>
+            {verificado && (r.foto || r.origen !== 'texto') ? (
+              <ThemedText type="chico" themeColor="textoSecundario">
+                {NOMBRE_VERIFICADO[verificado]}
+              </ThemedText>
+            ) : null}
             {r.marca || r.lanzamiento ? (
               <ThemedText type="chico" themeColor="textoTenue">
                 {[r.marca, r.lanzamiento ? `Lanzado en ${r.lanzamiento}` : null].filter(Boolean).join(' · ')}
@@ -196,7 +242,34 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
           </View>
         </Tarjeta>
 
-        {r.alternativas.length ? (
+        {!verificado ? (
+          <Tarjeta style={{ gap: Spacing.md }}>
+            <ThemedText type="cuerpoFuerte">{r.familia ? '¿Cuál es exactamente?' : '¿Es este?'}</ThemedText>
+            <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
+          </Tarjeta>
+        ) : null}
+
+        {r.otrosObjetos.length && !soloVer ? (
+          <View style={{ gap: Spacing.sm }}>
+            <ThemedText type="chico" themeColor="textoSecundario">
+              También se ve en la foto:
+            </ThemedText>
+            <View style={styles.pildoras}>
+              {r.otrosObjetos.map((o) => (
+                <Pildora
+                  key={o.objeto}
+                  texto={o.nombre}
+                  activa={false}
+                  onPress={() =>
+                    router.setParams({ foto: fotoOriginal ?? undefined, extra, objeto: String(o.objeto), consulta: undefined, codigo: undefined, pendiente: undefined })
+                  }
+                />
+              ))}
+            </View>
+          </View>
+        ) : null}
+
+        {r.alternativas.length && verificado && !soloVer && !(r.foto && r.origen === 'texto') ? (
           <View style={{ gap: Spacing.sm }}>
             <ThemedText type="chico" themeColor="textoSecundario">
               ¿No es? Prueba con:
@@ -207,7 +280,7 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
                   key={a}
                   texto={a.length > 40 ? `${a.slice(0, 40)}…` : a}
                   activa={false}
-                  onPress={() => router.setParams({ consulta: a, codigo: undefined, foto: undefined })}
+                  onPress={() => elegirModelo(a)}
                 />
               ))}
             </View>
@@ -220,6 +293,11 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
           </ThemedText>
         ))}
 
+        {!verificado ? (
+          <ThemedText type="chico" themeColor="textoSecundario">
+            Precios provisionales de «{r.nombre}». Se vuelven a buscar si eliges otro modelo.
+          </ThemedText>
+        ) : null}
         <View style={styles.dosColumnas}>
           <Rango titulo="Nuevo" rango={r.nuevos?.rango ?? null} fuente="Google Shopping" />
           <Rango titulo="Usado" rango={r.usados?.rango ?? null} fuente="Google Shopping" />
@@ -284,14 +362,14 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
           <View style={[styles.maximo, { backgroundColor: theme.superficieAlta }]}>
             <ThemedText themeColor="textoSecundario">Paga como máximo</ThemedText>
             <ThemedText type="titulo" style={{ color: maximo > 0 ? theme.dinero : theme.peligro }}>
-              {Number(venta) > 0 ? (maximo > 0 ? pesos(maximo) : 'No conviene') : '—'}
+              {Number(venta) > 0 ? (maximo > 0 ? pesos(maximo) : 'No alcanza') : '—'}
             </ThemedText>
           </View>
-          <Campo etiqueta="¿Cuánto piden?" valor={piden} onCambio={setPiden} ayuda="Escríbelo y te digo si conviene" />
-          {decision ? <TarjetaVeredicto v={decision} /> : null}
+          <Campo etiqueta="¿Cuánto piden?" valor={piden} onCambio={setPiden} ayuda={quedaria == null ? undefined : quedaria >= 0 ? `Te quedarían ${pesos(quedaria)}` : `Perderías ${pesos(-quedaria)}`} />
         </Tarjeta>
 
-        <SeccionCapturas
+        {/* Un precio visto se liga a tu catálogo, así que primero hay que saber el modelo exacto. */}
+        {verificado && !soloVer ? <SeccionCapturas
           nombre={r.nombre}
           marca={r.marca}
           capturas={capturas}
@@ -306,7 +384,7 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
               if (nueva) setVenta(String(nueva.precio));
             }
           }}
-        />
+        /> : null}
 
         {r.historial.length > 1 ? <SeccionHistorial historial={r.historial} /> : null}
 
@@ -321,27 +399,36 @@ function VistaResultado({ r, entrada, extra }: { r: DatosResultado; entrada: Ent
 
       <SafeAreaView edges={['bottom']} style={[styles.acciones, { borderTopColor: theme.borde, backgroundColor: theme.fondo }]}>
         <View style={{ flex: 1 }}>
-          <Boton texto={entrada.tipo === 'texto' ? 'Buscar otro' : 'Otra foto'} variante="secundario" onPress={() => router.back()} />
+          <Boton
+            texto={soloVer ? 'Volver al lote' : entrada.tipo === 'texto' && !r.foto ? 'Buscar otro' : 'Otra foto'}
+            variante="secundario"
+            onPress={() => router.back()}
+          />
         </View>
-        <View style={{ flex: 1 }}>
-          <Boton texto="Lo compré" onPress={comprar} />
-        </View>
+        {soloVer ? null : (
+          <View style={{ flex: 1 }}>
+            <Boton texto={verificado ? 'Lo compré' : 'Confirmar'} onPress={verificado ? comprar : () => setEligiendo(true)} />
+          </View>
+        )}
       </SafeAreaView>
+
+      <Hoja visible={eligiendo} titulo="Confirma el modelo" onCerrar={() => setEligiendo(false)}>
+        <ScrollView style={{ maxHeight: 440 }} keyboardShouldPersistTaps="handled">
+          <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
+        </ScrollView>
+      </Hoja>
     </SafeAreaView>
   );
 }
 
-function TarjetaVeredicto({ v }: { v: Veredicto }) {
+/** El verde no es el único indicador: siempre lleva la palabra. */
+function Verificado() {
   const theme = useTheme();
-  const fondo = v.tipo === 'compra' ? theme.dinero : v.tipo === 'regatea' ? theme.destacado : theme.peligro;
-  const color = v.tipo === 'compra' ? theme.sobreDinero : v.tipo === 'regatea' ? theme.sobreDestacado : theme.fondo;
   return (
-    <View accessibilityRole="summary" aria-live="polite" style={[styles.maximo, { backgroundColor: fondo }]}>
-      <ThemedText type="titulo" style={{ color }}>
-        {v.titulo}
-      </ThemedText>
-      <ThemedText type="cuerpoFuerte" style={{ color }}>
-        {v.detalle}
+    <View style={[styles.verificado, { backgroundColor: theme.dinero }]}>
+      <BadgeCheck size={14} color={theme.sobreDinero} />
+      <ThemedText type="etiqueta" style={{ color: theme.sobreDinero }}>
+        VERIFICADO
       </ThemedText>
     </View>
   );
@@ -557,14 +644,6 @@ function SeccionEbay({ ebay }: { ebay: NonNullable<DatosResultado['ebay']> }) {
   );
 }
 
-function origenTexto(origen: DatosResultado['origen']) {
-  if (origen === 'etiqueta') return 'LEÍDO EN LA ETIQUETA';
-  if (origen === 'codigo') return 'POR CÓDIGO DE BARRAS';
-  if (origen === 'lens') return 'SUGERIDO POR LA FOTO';
-  if (origen === 'ejemplo') return 'SUGERIDO';
-  return 'BUSCADO';
-}
-
 function Rango({ titulo, rango, fuente }: { titulo: string; rango: { min: number; mediana: number; max: number } | null; fuente: string }) {
   const theme = useTheme();
   return (
@@ -750,6 +829,15 @@ const styles = StyleSheet.create({
     fontFamily: Fonts.seminegrita,
     fontSize: 16,
     minHeight: TocableMinimo,
+  },
+  verificado: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
+    paddingVertical: 2,
+    borderRadius: Radius.sm,
   },
   maximo: {
     borderRadius: Radius.md,

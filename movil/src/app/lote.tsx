@@ -6,9 +6,10 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'reac
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { CampoPesos, Hoja } from '@/components/hoja';
+import { ElegirModelo } from '@/components/elegir-modelo';
 import { PantallaVacia } from '@/components/pantalla-vacia';
 import { ThemedText } from '@/components/themed-text';
-import { AvisoEjemplo, Boton, Tarjeta } from '@/components/ui';
+import { AvisoEjemplo, Boton, Destacado, Tarjeta } from '@/components/ui';
 import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
@@ -37,6 +38,7 @@ export default function Lote() {
   const [ganancia, setGanancia] = useState('300');
   const [piden, setPiden] = useState('');
   const cancelado = useRef(false);
+  const [porConfirmar, setPorConfirmar] = useState<string | null>(null);
 
   useEffect(() => {
     if (sonDeEjemplo) return;
@@ -70,6 +72,30 @@ export default function Lote() {
     if (!sonDeEjemplo) void api.cuota().then((r) => r.ok && setRestantes(r.datos.restantes));
   };
 
+  const sinConfirmar = listos.filter((e) => e.resultado && !e.resultado.verificado).length;
+  const eligiendo = lista.find((e) => e.id === porConfirmar)?.resultado;
+
+  // Igual que en Resultado: el mismo nombre se confirma; otro distinto vuelve a buscar precios.
+  const elegirModelo = async (nombre: string) => {
+    const e = lista.find((x) => x.id === porConfirmar);
+    setPorConfirmar(null);
+    if (!e?.resultado) return;
+    const antes = e.resultado;
+    if (nombre.toLowerCase() === antes.nombre.toLowerCase()) {
+      return actualizarElemento(e.id, { resultado: { ...antes, verificado: 'confirmado' } });
+    }
+    if (antes.origen === 'ia' && !sonDeEjemplo) void api.guardarCorreccion(antes.nombre, nombre);
+    actualizarElemento(e.id, { estado: 'buscando' });
+    try {
+      const entrada = { tipo: 'texto', consulta: nombre } as const;
+      const nuevo = sonDeEjemplo ? await buscarEjemplo(entrada) : await buscar(entrada);
+      actualizarElemento(e.id, { estado: 'listo', resultado: { ...nuevo, foto: antes.foto } });
+    } catch {
+      // Sin precios nuevos se queda lo que había, aún por confirmar.
+      actualizarElemento(e.id, { estado: 'listo', resultado: antes });
+    }
+  };
+
   const cerrar = () => router.back();
 
   // Al comprar el lote, cada artículo queda registrado con su parte de lo pagado (según lo que vale).
@@ -88,6 +114,7 @@ export default function Lote() {
         fechaCompra: hoy(),
         condicion: 'usado_bueno',
         lugarCompra: null,
+        verificadoPor: r.verificado ?? 'confirmado',
         notas: `Parte de un lote de ${conResultado.length} artículos (pagaste ${pesos(total)} en total).`,
       });
       if (!hecho.ok) {
@@ -163,11 +190,11 @@ export default function Lote() {
 
           {listos.length ? (
             <Tarjeta style={{ gap: Spacing.md }}>
-              <ThemedText type="cuerpoFuerte">¿Conviene el lote?</ThemedText>
+              <ThemedText type="cuerpoFuerte">Cuentas del lote</ThemedText>
               <View style={{ gap: 2 }}>
                 <ThemedText themeColor="textoSecundario">Lo podrías revender en</ThemedText>
                 <ThemedText type="titulo" style={{ color: theme.dinero }}>
-                  {pesos(valorTotal)}
+                  {conPrecio.length ? pesos(valorTotal) : 'Sin datos'}
                 </ThemedText>
                 <ThemedText type="chico" themeColor="textoTenue">
                   Suma de {conPrecio.length} de {listos.length} artículos con precio (tus ventas o usados en Google Shopping).
@@ -175,20 +202,26 @@ export default function Lote() {
               </View>
               <CampoPesos etiqueta="Ganancia que buscas por artículo" valor={ganancia} onCambio={setGanancia} />
               <CampoPesos etiqueta="¿Cuánto piden por todo el lote?" valor={piden} onCambio={setPiden} />
-              <View style={[styles.veredicto, { backgroundColor: theme.superficieAlta }]}>
+              <View style={[styles.maximo, { backgroundColor: theme.superficieAlta }]}>
                 <ThemedText themeColor="textoSecundario">Paga como máximo</ThemedText>
-                <ThemedText type="titulo" style={{ color: maximoTotal > 0 ? theme.dinero : theme.peligro }}>
-                  {maximoTotal > 0 ? pesos(maximoTotal) : 'No conviene'}
+                <ThemedText type="titulo" style={{ color: !conPrecio.length ? theme.textoTenue : maximoTotal > 0 ? theme.dinero : theme.peligro }}>
+                  {!conPrecio.length ? '—' : maximoTotal > 0 ? pesos(maximoTotal) : 'No alcanza'}
                 </ThemedText>
                 {pidenNum > 0 && maximoTotal > 0 ? (
                   <ThemedText type="cuerpoFuerte" style={{ color: pidenNum <= maximoTotal ? theme.dinero : theme.peligro }}>
                     {pidenNum <= maximoTotal
-                      ? `Conviene: te sobran ${pesos(maximoTotal - pidenNum)} de margen`
-                      : `No conviene: piden ${pesos(pidenNum - maximoTotal)} de más`}
+                      ? `${pesos(maximoTotal - pidenNum)} menos que tu máximo`
+                      : `${pesos(pidenNum - maximoTotal)} más que tu máximo`}
                   </ThemedText>
                 ) : null}
               </View>
-              {conResultado.length && !pendientes.length && !buscando ? (
+              {sinConfirmar ? (
+                <ThemedText themeColor="textoSecundario">
+                  {sinConfirmar === 1 ? 'Falta confirmar el modelo de 1 artículo' : `Falta confirmar el modelo de ${sinConfirmar} artículos`} para registrar el
+                  lote. Sus precios son provisionales.
+                </ThemedText>
+              ) : null}
+              {conResultado.length && !sinConfirmar && !pendientes.length && !buscando && !lista.some((e) => e.estado === 'buscando') ? (
                 <Boton
                   texto="Compré el lote"
                   onPress={() => {
@@ -202,8 +235,14 @@ export default function Lote() {
           ) : null}
 
           {lista.map((e) => (
-            <FilaLote key={e.id} e={e} />
+            <FilaLote key={e.id} e={e} onConfirmar={() => setPorConfirmar(e.id)} />
           ))}
+
+          <Hoja visible={Boolean(eligiendo)} titulo="Confirma el modelo" onCerrar={() => setPorConfirmar(null)}>
+            <ScrollView style={{ maxHeight: 440 }} keyboardShouldPersistTaps="handled">
+              {eligiendo ? <ElegirModelo r={eligiendo} onElegir={elegirModelo} /> : null}
+            </ScrollView>
+          </Hoja>
 
           <Hoja visible={comprando} titulo="Registrar el lote" onCerrar={() => setComprando(false)}>
             <CampoPesos etiqueta="¿Cuánto pagaste por todo?" valor={pagado} onCambio={setPagado} autoFocus />
@@ -253,7 +292,7 @@ export default function Lote() {
   );
 }
 
-function FilaLote({ e }: { e: ElementoLote }) {
+function FilaLote({ e, onConfirmar }: { e: ElementoLote; onConfirmar: () => void }) {
   const theme = useTheme();
   const v = reventa(e);
   const r = e.resultado;
@@ -261,9 +300,9 @@ function FilaLote({ e }: { e: ElementoLote }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={r ? `${r.nombre}, ver detalle` : 'Artículo del lote'}
+      accessibilityLabel={r ? `${r.nombre}, ${r.verificado ? 'ver detalle' : 'confirmar el modelo'}` : 'Artículo del lote'}
       disabled={!r}
-      onPress={() => r && router.push({ pathname: '/resultado', params: { consulta: r.nombre } })}
+      onPress={() => (r?.verificado ? router.push({ pathname: '/resultado', params: { lote: e.id } }) : onConfirmar())}
       style={({ pressed }) => [styles.fila, { backgroundColor: theme.superficie, opacity: pressed ? 0.75 : 1 }]}>
       {e.entrada.tipo === 'foto' ? (
         <Image source={{ uri: e.entrada.uri }} style={styles.miniatura} contentFit="cover" />
@@ -276,6 +315,14 @@ function FilaLote({ e }: { e: ElementoLote }) {
         <ThemedText type="cuerpoFuerte" numberOfLines={2}>
           {r?.nombre ?? (e.entrada.tipo === 'codigo' ? `Código ${e.entrada.codigo}` : 'Foto')}
         </ThemedText>
+        {e.estado === 'listo' && r && !r.verificado ? (
+          <>
+            <Destacado texto="APROXIMADO" />
+            <ThemedText type="chico" themeColor="textoSecundario">
+              Toca para confirmar el modelo
+            </ThemedText>
+          </>
+        ) : null}
         {e.estado === 'listo' ? (
           <ThemedText type="chico" themeColor="textoTenue">
             {v ? `Reventa ${pesos(v.precio)} · ${v.fuente}` : 'Sin precio de usado'}
@@ -327,7 +374,7 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.xxl,
     gap: Spacing.lg,
   },
-  veredicto: {
+  maximo: {
     borderRadius: Radius.md,
     padding: Spacing.md,
     gap: 2,

@@ -50,7 +50,9 @@ export function vaciarLote() {
   avisar();
 }
 
-/** Búsquedas de SerpApi que puede gastar el lote: foto hasta 2 (Lens + precios), código 1. */
+export const leerElemento = (id: string) => elementos.find((e) => e.id === id);
+
+/** Búsquedas de SerpApi que puede gastar el lote: foto hasta 2 (Lens si la IA no pudo + precios), código 1. */
 export function busquedasEstimadas(lista: ElementoLote[]): number {
   return lista.filter((e) => e.estado === 'pendiente').reduce((n, e) => n + (e.entrada.tipo === 'foto' ? 2 : 1), 0);
 }

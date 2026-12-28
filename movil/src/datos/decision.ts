@@ -1,6 +1,6 @@
 /**
- * Reglas para decidir una compra. Solo usan precios con fuente (tus ventas, lo que viste publicado o
- * Google Shopping) y los números que escribe Pablo; nunca inventan un precio.
+ * Cuentas de la calculadora y del lote; la app no dice si conviene comprar. Solo usan precios con
+ * fuente (tus ventas, lo que viste publicado o Google Shopping) y los números que escribe Pablo; nunca inventan un precio.
  */
 import type { Resultado } from './busqueda';
 
@@ -23,28 +23,6 @@ export function precioDeReventa(r: Pick<Resultado, 'tusVentas' | 'capturas' | 'u
   if (r.usados?.rango) return { precio: Math.round(r.usados.rango.mediana), fuente: 'Mediana de usados en Google Shopping' };
   return null;
 }
-
-export type Veredicto = { tipo: 'compra' | 'regatea' | 'no'; titulo: string; detalle: string };
-
-/**
- * Con lo que piden: compra si cabe tu ganancia, regatea si todavía ganas algo, no si pierdes.
- * `venta` y `maximo` son los de la calculadora.
- */
-export function veredicto(venta: number, maximo: number, piden: number): Veredicto | null {
-  if (!(venta > 0) || !(piden > 0)) return null;
-  const ganarias = venta - piden;
-  if (piden <= maximo) return { tipo: 'compra', titulo: 'Cómpralo', detalle: `Ganarías unos $${miles(ganarias)} si lo vendes en $${miles(venta)}.` };
-  if (ganarias > 0) {
-    return {
-      tipo: 'regatea',
-      titulo: 'Regatea',
-      detalle: `A ese precio solo ganarías $${miles(ganarias)}. Ofrece${maximo > 0 ? ` hasta $${miles(maximo)}` : ' menos'}.`,
-    };
-  }
-  return { tipo: 'no', titulo: 'No lo compres', detalle: ganarias === 0 ? 'No ganarías nada.' : `Perderías unos $${miles(-ganarias)}.` };
-}
-
-const miles = (n: number) => Math.round(n).toLocaleString('es-MX');
 
 /** Reparte lo pagado por un lote según lo que vale cada artículo; sin precio para alguno, en partes iguales. */
 export function repartirLote(pagado: number, valores: (number | null)[]): number[] {

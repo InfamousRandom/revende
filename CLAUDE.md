@@ -56,6 +56,9 @@ producción hasta que la versión web de 2.0 la reemplace.
   `http://localhost:8081` para estas pruebas.
 - `wrangler dev` en Windows: si el almacenamiento local (KV/D1) da "internal error", revisar que no
   queden procesos `wrangler dev`/`workerd` viejos corriendo.
+- Identificación (Revende 3): `/api/reconocer` y `/api/correcciones` (`worker/reconocer.js`), solo con el código del
+  dispositivo. Lo que dice la IA siempre es aproximado; solo lo verificado (código, etiqueta o Pablo) entra al
+  inventario. La app no opina si conviene comprar. `wrangler dev` pide sesión de Cloudflare por el binding `AI`.
 - Rutas nuevas del Worker (2.0): `/api/emparejar`, `/api/operaciones/:id/fotos`, `/api/fotos/:id`
   (R2 `FOTOS_ARTICULOS`), `/api/catalogo` y `/api/codigo` (`worker/catalogo.js`), `/api/cartas`
   (`worker/cartas.js`), `/api/ebay` (`worker/ebay.js`, referencia internacional),
@@ -130,7 +133,9 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
 ## Reglas
 
 - Ninguna llave en el frontend ni en el repo. Toda llamada a servicios externos pasa por el Worker.
-- Sin pantalla de Ajustes (decisión de Pablo, 2026-10-16: era impráctico).
+- Pantalla de Ajustes mínima en la app nativa (decisión de Pablo, 2026-12-28; antes no había):
+  solo porcentajes por estado, días de caché, regla de precio, avisos y captura automática.
+- Acceso actual (cambia al retirar la web vieja; ver "Revende 3" en `docs/PLAN-v2.md`):
   - Precios y foto (`/api/precios`, `/api/identificar`, `/api/cuota`, `/api/analizar`) no piden
     clave: solo aceptan llamadas desde la propia app (`Origin` o `Sec-Fetch-Site: same-origin`).
     Protección ligera, no segura contra quien falsifique encabezados. Para probar con curl:

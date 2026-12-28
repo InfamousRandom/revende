@@ -9,7 +9,7 @@ import * as api from './api';
 import type { CambiosOperacion, Respuesta } from './api';
 import { ARTICULOS_EJEMPLO } from './ejemplo';
 import { useEmparejado } from './emparejado';
-import { articuloDeApi, type Articulo, type Condicion, type OperacionApi } from './tipos';
+import { articuloDeApi, type Articulo, type Condicion, type OperacionApi, type VerificadoPor } from './tipos';
 
 export type NuevaCompra = {
   producto: { id: number } | { nombre: string; marca: string | null; categoria: string | null };
@@ -18,6 +18,7 @@ export type NuevaCompra = {
   condicion: Condicion;
   lugarCompra: string | null;
   notas: string | null;
+  verificadoPor: VerificadoPor;
 };
 
 type Contexto = {
@@ -159,6 +160,7 @@ export function ArticulosProvider({ children }: { children: ReactNode }) {
         condicion: d.condicion,
         lugar_compra: d.lugarCompra,
         notas: d.notas,
+        verificado_por: d.verificadoPor,
       });
       if (!r.ok) return r;
       const nuevo = articuloDeApi(r.datos.operacion);

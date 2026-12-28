@@ -20,22 +20,6 @@ export async function leerEtiqueta(uri: string): Promise<string[]> {
   }
 }
 
-// Palabras que parecen modelo pero no lo son.
-const NO_MODELO = /^(\d+(gb|tb|mb|mah|w|v|hz|mm|cm|in)|v\d|usb\d?|hdmi\d?|\d{1,4})$/i;
-
-/**
- * Número de modelo en la etiqueta: mezcla letras y números, de 4 a 15 caracteres
- * (ej. CFI-2015, HDH-001, A2084, WH-1000XM4). Si hay varios, el más largo.
- */
-export function modeloEnEtiqueta(lineas: string[]): string | null {
-  const candidatos = lineas
-    .flatMap((l) => l.split(/[\s,;:()]+/))
-    .map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''))
-    .filter((t) => t.length >= 4 && t.length <= 15 && /[A-Za-z]/.test(t) && /\d/.test(t) && !NO_MODELO.test(t));
-  if (!candidatos.length) return null;
-  return candidatos.sort((a, b) => b.length - a.length)[0].toUpperCase();
-}
-
 // Palabras impresas en las cartas que no son el nombre.
 const NO_NOMBRE = /^(hp|basic|basico|stage\s*\d|etapa|pokemon|trainer|entrenador|energy|energia|weakness|resistance|retreat|illus\.?.*|ability|habilidad)$/i;
 

@@ -1,6 +1,8 @@
 /** Tipos de la app. Siguen el modelo de D1 (`migrations/`); montos en pesos enteros. */
 
 export type Condicion = 'sellado' | 'como_nuevo' | 'usado_bueno' | 'con_detalles';
+/** Cómo se confirmó el modelo exacto. Sin esto el artículo no entra al inventario. */
+export type VerificadoPor = 'codigo' | 'etiqueta' | 'confirmado';
 export type Canal = 'en_persona' | 'marketplace' | 'otro';
 export type Estado = 'inventario' | 'publicado' | 'vendido' | 'descartado';
 
@@ -75,6 +77,12 @@ export const NOMBRE_CONDICION: Record<Condicion, string> = {
   como_nuevo: 'Como nuevo',
   usado_bueno: 'Usado, buen estado',
   con_detalles: 'Con detalles',
+};
+
+export const NOMBRE_VERIFICADO: Record<VerificadoPor, string> = {
+  codigo: 'Por el código de barras',
+  etiqueta: 'Leído en la etiqueta',
+  confirmado: 'Lo confirmaste tú',
 };
 
 export const NOMBRE_ESTADO: Record<Estado, string> = {

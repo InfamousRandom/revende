@@ -4,6 +4,7 @@ import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './uti
 import { catalogo, codigoDeBarras } from './catalogo.js';
 import { cartas } from './cartas.js';
 import { ebay } from './ebay.js';
+import { corregir, reconocer } from './reconocer.js';
 import { historial, esRutaHistorial, productosDelCatalogo } from './historial.js';
 const MODELO_DEFECTO = 'gemini-3-flash-preview';
 
@@ -631,6 +632,7 @@ async function manejar(request, env, url) {
     return json({
       ok: true,
       gemini: Boolean(env.GEMINI_API_KEY),
+      ia_respaldo: Boolean(env.AI),
       serpapi: Boolean(env.SERPAPI_KEY),
       cache: Boolean(env.CACHE),
       dispositivo: Boolean(env.REVENDE_DISPOSITIVO),
@@ -671,6 +673,16 @@ async function manejar(request, env, url) {
 
   if (url.pathname.startsWith('/api/img/')) {
     return servirImagen(url.pathname.slice('/api/img/'.length), request, env);
+  }
+
+  // Reconocer aparatos con IA y recordar correcciones (exigen el código del dispositivo).
+  if (url.pathname === '/api/reconocer' || url.pathname === '/api/correcciones') {
+    try {
+      return url.pathname === '/api/reconocer' ? await reconocer(request, env) : await corregir(request, env);
+    } catch (e) {
+      console.error(url.pathname, String(e));
+      return json({ ok: false, error: 'Error interno' }, 500);
+    }
   }
 
   if (url.pathname === '/api/identificar') {

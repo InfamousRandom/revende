@@ -5,6 +5,8 @@ import { escribirCsv, leerCsv } from './csv.js';
 import { borrarFoto, borrarFotosDeOperacion, hacerPortada, listarFotos, ordenarFotos, servirFoto, subirFoto } from './fotos.js';
 
 const CONDICIONES = ['sellado', 'como_nuevo', 'usado_bueno', 'con_detalles'];
+// Cómo se confirmó el modelo: solo lo verificado entra al inventario.
+const VERIFICADO_POR = ['codigo', 'etiqueta', 'confirmado'];
 const CANALES = ['en_persona', 'marketplace', 'otro'];
 const MAX_TEXTO = 120;
 const MAX_NOTAS = 1000;
@@ -190,7 +192,7 @@ async function crearProducto(request, env) {
 const CAMPOS_OPERACION = [
   'producto_id', 'condicion', 'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado',
   'fecha_publicado', 'precio_venta', 'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn',
-  'precio_nuevo_ref', 'notas', 'fecha_descartado',
+  'precio_nuevo_ref', 'notas', 'fecha_descartado', 'verificado_por',
 ];
 
 // Valida y limpia los campos presentes en `c` (los ausentes no se tocan).
@@ -203,6 +205,8 @@ function limpiarOperacion(c) {
     o.producto_id = id;
   }
   if (hay('condicion')) o.condicion = opcion(c.condicion, 'Condición', CONDICIONES);
+  // Sin valor se queda lo que ya tenía (o 'confirmado' si es nuevo): nunca se guarda vacío.
+  if (c.verificado_por != null) o.verificado_por = opcion(c.verificado_por, 'Cómo se verificó', VERIFICADO_POR) ?? 'confirmado';
   if (hay('canal')) o.canal = opcion(c.canal, 'Dónde se vendió', CANALES);
   for (const [k, nombre] of [
     ['precio_compra', 'Precio de compra'],
@@ -564,7 +568,7 @@ const COLUMNAS_CSV = [
   'producto', 'categoria', 'marca', 'modelo', 'variante', 'codigo_barras', 'condicion',
   'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado', 'fecha_publicado',
   'precio_venta', 'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn', 'precio_nuevo_ref', 'notas',
-  'fecha_descartado',
+  'fecha_descartado', 'verificado_por',
 ];
 const MAX_CSV_BYTES = 1024 * 1024;
 const MAX_FILAS_CSV = 2000;
@@ -607,6 +611,7 @@ const ALIAS_CSV = {
   precio_nuevo_ref: ['precio nuevo ref', 'precio nuevo'],
   notas: ['notas', 'nota'],
   fecha_descartado: ['fecha descartado', 'fecha de descarte', 'descartado'],
+  verificado_por: ['verificado por'],
 };
 const nombreColumna = (t) => normalizar(t).replace(/_/g, ' ').replace(/\s+/g, ' ');
 

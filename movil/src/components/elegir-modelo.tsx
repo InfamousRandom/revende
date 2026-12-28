@@ -1,0 +1,102 @@
+/** Confirmar o corregir el modelo que la app reconoció por la foto. */
+import { ChevronRight, PencilLine, ScanText } from 'lucide-react-native';
+import { useState } from 'react';
+import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+
+import { ThemedText } from '@/components/themed-text';
+import { Boton } from '@/components/ui';
+import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import type { Resultado } from '@/datos/busqueda';
+import { useTheme } from '@/hooks/use-theme';
+
+export function ElegirModelo({
+  r,
+  onElegir,
+  onEtiqueta,
+}: {
+  r: Pick<Resultado, 'nombre' | 'familia' | 'opciones'>;
+  onElegir: (nombre: string) => void;
+  onEtiqueta?: () => void;
+}) {
+  const theme = useTheme();
+  const [escribiendo, setEscribiendo] = useState(false);
+  const [texto, setTexto] = useState('');
+  const escrito = texto.replace(/\s+/g, ' ').trim();
+
+  return (
+    <View style={{ gap: Spacing.sm }}>
+      <ThemedText type="chico" themeColor="textoSecundario">
+        {r.familia
+          ? 'Por la foto no se distingue la versión. ¿Cuál es? Si no sabes, búscala en la etiqueta.'
+          : 'Lo reconocimos solo por cómo se ve. Confírmalo antes de guardarlo.'}
+      </ThemedText>
+
+      {r.familia ? null : <Opcion texto={r.nombre} nota="Sí, es este" onPress={() => onElegir(r.nombre)} />}
+      {r.opciones.map((o) => (
+        <Opcion key={o.nombre} texto={o.nombre} nota={o.nota} onPress={() => onElegir(o.nombre)} />
+      ))}
+
+      {escribiendo ? (
+        <View style={{ gap: Spacing.sm }}>
+          <TextInput
+            accessibilityLabel="Marca y modelo correctos"
+            placeholder="Marca y modelo, ej. Dell D6000"
+            placeholderTextColor={theme.textoTenue}
+            value={texto}
+            onChangeText={setTexto}
+            maxLength={120}
+            autoFocus
+            returnKeyType="done"
+            onSubmitEditing={() => escrito.length >= 2 && onElegir(escrito)}
+            style={[styles.entrada, { color: theme.texto, borderColor: theme.borde, backgroundColor: theme.fondo }]}
+          />
+          {escrito.length >= 2 ? <Boton texto="Usar este modelo" onPress={() => onElegir(escrito)} /> : null}
+        </View>
+      ) : (
+        <Boton texto="Ninguno de estos" variante="secundario" Icono={PencilLine} onPress={() => setEscribiendo(true)} />
+      )}
+      {onEtiqueta ? <Boton texto="Leer la etiqueta" variante="secundario" Icono={ScanText} onPress={onEtiqueta} /> : null}
+    </View>
+  );
+}
+
+function Opcion({ texto, nota, onPress }: { texto: string; nota: string | null; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={nota ? `${texto}, ${nota}` : texto}
+      onPress={onPress}
+      style={({ pressed }) => [styles.opcion, { backgroundColor: theme.superficieAlta, opacity: pressed ? 0.7 : 1 }]}>
+      <View style={{ flex: 1 }}>
+        <ThemedText type="cuerpoFuerte">{texto}</ThemedText>
+        {nota ? (
+          <ThemedText type="chico" themeColor="textoSecundario">
+            {nota}
+          </ThemedText>
+        ) : null}
+      </View>
+      <ChevronRight size={IconSize.sm} color={theme.textoTenue} />
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  opcion: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
+    minHeight: TocableMinimo,
+    borderRadius: Radius.md,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: Spacing.sm,
+  },
+  entrada: {
+    minHeight: TocableMinimo,
+    borderWidth: 1,
+    borderRadius: Radius.md,
+    paddingHorizontal: Spacing.md,
+    fontFamily: Fonts.regular,
+    fontSize: 16,
+  },
+});

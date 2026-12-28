@@ -6,7 +6,7 @@ import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { leerCodigo } from './dispositivo';
-import type { Foto, OperacionApi, Producto } from './tipos';
+import type { Foto, OperacionApi, Producto, VerificadoPor } from './tipos';
 
 /** Se puede cambiar con EXPO_PUBLIC_API_URL (por ejemplo http://127.0.0.1:8787 para probar en local). */
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'https://revende.molinapablo990.workers.dev';
@@ -90,6 +90,7 @@ export type CambiosOperacion = Partial<{
   canal: string | null;
   fecha_descartado: string | null;
   notas: string | null;
+  verificado_por: VerificadoPor;
 }>;
 
 export function crearOperacion(datos: CambiosOperacion & { producto_id: number }) {
@@ -209,6 +210,41 @@ export type IdentificacionApi = {
   catalogo: { id: number; nombre: string }[];
   precios: { titulo: string; tienda: string; precio: number; link: string }[];
 };
+
+export type ObjetoReconocido = {
+  nombre: string;
+  marca: string | null;
+  /** El nombre es de una familia: la foto no alcanza para saber la versión. */
+  familia: boolean;
+  /** Otros modelos posibles según la IA. */
+  opciones: string[];
+  /** Lo que ya corregiste cuando la IA dijo este mismo nombre. */
+  corregidos: string[];
+  confianza: number;
+  /** [arriba, izquierda, abajo, derecha] de 0 a 1000. */
+  recuadro: [number, number, number, number] | null;
+};
+export type ReconocimientoApi = {
+  objetos: ObjetoReconocido[];
+  proveedor: 'gemini' | 'respaldo';
+  cache: boolean;
+  /** Fotos consultadas hoy por proveedor. */
+  uso: { gemini: number; respaldo: number } | null;
+};
+
+/** IA gratuita: aparatos que se ven en la foto. No gasta SerpApi. */
+export async function reconocerFoto(uri: string) {
+  return llamar<ReconocimientoApi>('/api/reconocer', {
+    method: 'POST',
+    headers: { 'Content-Type': 'image/jpeg' },
+    body: await bytesDeFoto(uri),
+  });
+}
+
+/** Recuerda qué era en realidad, para ofrecerlo primero la próxima vez. */
+export function guardarCorreccion(ia: string, correcto: string) {
+  return llamar<{ guardada: boolean }>('/api/correcciones', conJson('POST', { ia, correcto }));
+}
 
 /** Google Lens vía SerpApi (1 búsqueda). La foto se manda reducida (JPEG). */
 export async function identificarFoto(uri: string) {

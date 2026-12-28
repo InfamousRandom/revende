@@ -29,7 +29,7 @@ function ayer(): string {
  * la fecha es hoy y la condición tiene un valor por defecto.
  */
 export default function Registrar() {
-  const params = useLocalSearchParams<{ nombre?: string; marca?: string; categoria?: string; maximo?: string; precio?: string; foto?: string; extra?: string }>();
+  const params = useLocalSearchParams<{ nombre?: string; marca?: string; categoria?: string; maximo?: string; precio?: string; foto?: string; extra?: string; verificado?: string }>();
   const { articulos, sonDeEjemplo, registrarCompra, refrescar } = useArticulos();
   const theme = useTheme();
 
@@ -91,6 +91,9 @@ export default function Registrar() {
       condicion,
       lugarCompra: lugar.trim() || null,
       notas: notas.trim() || null,
+      // Si aquí cambia el nombre, el modelo lo confirma Pablo y ya no el código ni la etiqueta.
+      verificadoPor:
+        !elegido && nombre.trim() === params.nombre && (params.verificado === 'codigo' || params.verificado === 'etiqueta') ? params.verificado : 'confirmado',
     });
     if (!r.ok) {
       setGuardando(false);
@@ -198,7 +201,7 @@ export default function Registrar() {
             <CampoPesos etiqueta="¿Cuánto pagaste?" valor={precio} onCambio={setPrecio} autoFocus={Boolean(params.nombre)} />
             {params.maximo && Number(params.maximo) > 0 ? (
               <ThemedText type="chico" themeColor="textoSecundario">
-                Según la calculadora, convenía pagar como máximo {pesos(Number(params.maximo))}.
+                Tu máximo en la calculadora era {pesos(Number(params.maximo))}.
               </ThemedText>
             ) : null}
           </View>

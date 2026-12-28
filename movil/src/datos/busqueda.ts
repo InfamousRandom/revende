@@ -1,8 +1,8 @@
 /**
  * Flujo de búsqueda de Revende 2.0. Foto, código o texto terminan en el mismo resultado.
  * Orden para gastar lo menos posible de SerpApi:
- *  - Foto: se lee la etiqueta en el teléfono; si trae un modelo que el catálogo de Mercado Libre
- *    reconoce por completo, no se usa Lens. Si no, Lens (1 búsqueda).
+ *  - Foto: se lee el código y la etiqueta en el teléfono (verificado). Si no alcanza, la IA gratuita
+ *    dice qué parece ser (aproximado). Google Lens (1 búsqueda) solo si la IA no pudo.
  *  - Código de barras: Mercado Libre o UPCitemdb (gratis).
  *  - Luego: catálogo (gratis), Google Shopping (1 búsqueda, con memoria de 24 h) y tus ventas (gratis).
  */
@@ -10,13 +10,15 @@ import { useEffect, useState } from 'react';
 
 import * as api from './api';
 import { RESULTADO_EJEMPLO } from './ejemplo';
-import { codigoEnFoto, leerEtiqueta, modeloEnEtiqueta, reducirFoto } from './escaneo';
+import { codigoEnFoto, leerEtiqueta, reducirFoto } from './escaneo';
+import { modelosEnEtiqueta, opcionEnEtiqueta, traeContrasena } from './etiqueta';
+import type { VerificadoPor } from './tipos';
 
 export type Entrada =
   | { tipo: 'texto'; consulta: string }
   | { tipo: 'codigo'; codigo: string }
   /** `extra`: más fotos del mismo artículo (etiqueta, código, otro ángulo). */
-  | { tipo: 'foto'; uri: string; extra?: string[] };
+  | { tipo: 'foto'; uri: string; extra?: string[]; /** Cuál aparato, si en la foto se ven varios (0 = el principal). */ objeto?: number };
 
 type Rango = { min: number; mediana: number; max: number };
 
@@ -27,7 +29,15 @@ export type Resultado = {
   categoria: string | null;
   lanzamiento: number | null;
   /** De dónde salió el nombre. */
-  origen: 'texto' | 'codigo' | 'etiqueta' | 'lens' | 'ejemplo';
+  origen: 'texto' | 'codigo' | 'etiqueta' | 'ia' | 'lens' | 'ejemplo';
+  /** Cómo se confirmó el modelo; null = aproximado (solo por apariencia). */
+  verificado: VerificadoPor | null;
+  /** El nombre es de una familia y falta elegir la versión. */
+  familia: boolean;
+  /** Modelos entre los que puede elegir Pablo si es aproximado. */
+  opciones: { nombre: string; nota: string | null }[];
+  /** Los demás aparatos que se ven en la foto; `objeto` sirve para buscar ese. */
+  otrosObjetos: { nombre: string; objeto: number }[];
   /** Otros nombres que se pueden probar si el sugerido no es. */
   alternativas: string[];
   nuevos: { rango: Rango | null; ofertas: api.OfertaApi[] } | null;
@@ -53,6 +63,18 @@ export const PASOS: Record<Entrada['tipo'], string[]> = {
   codigo: ['Buscando el código', 'Buscando precios', 'Listo'],
   texto: ['Buscando el artículo', 'Buscando precios', 'Listo'],
 };
+
+/** Lo mínimo para un resultado guardado antes de que existiera la verificación. */
+export function completarResultado(r: Resultado): Resultado {
+  const porFoto = r.origen === 'lens';
+  return {
+    ...r,
+    verificado: r.verificado !== undefined ? r.verificado : porFoto ? null : r.origen === 'codigo' || r.origen === 'etiqueta' ? r.origen : 'confirmado',
+    familia: r.familia ?? false,
+    opciones: r.opciones ?? (porFoto ? r.alternativas.map((nombre) => ({ nombre, nota: null })) : []),
+    otrosObjetos: r.otrosObjetos ?? [],
+  };
+}
 
 /** No hubo conexión con el servidor: la búsqueda se puede guardar para hacerla al volver la señal. */
 export class SinConexion extends Error {
@@ -94,61 +116,113 @@ export function useBusqueda(entrada: Entrada, deEjemplo: boolean): Estado {
   return estado;
 }
 
+// Respuestas de la IA de esta sesión, por foto original. Al elegir otro aparato de la misma foto o
+// agregar la etiqueta se usa la misma respuesta: no gasta otra consulta ni cambia la lista.
+const reconocidas = new Map<string, Awaited<ReturnType<typeof api.reconocerFoto>>>();
+
+async function reconocerUnaVez(original: string, reducida: string) {
+  const antes = reconocidas.get(original);
+  if (antes) return antes;
+  const r = await api.reconocerFoto(reducida);
+  if (r.ok) {
+    if (reconocidas.size >= 20) reconocidas.delete(reconocidas.keys().next().value!);
+    reconocidas.set(original, r);
+  }
+  return r;
+}
+
+// Primero lo leído en la etiqueta y lo ya corregido antes; luego lo que propone la IA.
+function opcionesDe(visto: api.ObjetoReconocido, leido: string | null | undefined): Resultado['opciones'] {
+  const lista = [
+    ...(leido ? [{ nombre: visto.marca ? `${visto.marca} ${leido}` : leido, nota: 'Leído en la etiqueta' }] : []),
+    ...visto.corregidos.map((nombre) => ({ nombre, nota: 'Lo corregiste así antes' })),
+    ...visto.opciones.map((nombre) => ({ nombre, nota: null })),
+  ];
+  const vistos = new Set([visto.nombre.toLowerCase()]);
+  return lista.filter((o) => !vistos.has(o.nombre.toLowerCase()) && vistos.add(o.nombre.toLowerCase()));
+}
+
 /** La misma búsqueda sin pantalla (para el modo Lote). */
 export async function buscar(entrada: Entrada, avanzar: (paso: number) => void = () => {}): Promise<Resultado> {
   let nombre = '';
   let origen: Resultado['origen'] = 'texto';
-  let alternativas: string[] = [];
+  const alternativas: string[] = [];
   let lens: Resultado['lens'] = [];
   let foto: string | null = null;
   let catalogo: api.CatalogoApi | null = null;
   const avisos: string[] = [];
+  let verificado: Resultado['verificado'] = 'confirmado';
+  let familia = false;
+  let marca: string | null = null;
+  let opciones: Resultado['opciones'] = [];
+  let otrosObjetos: Resultado['otrosObjetos'] = [];
 
   if (entrada.tipo === 'texto') {
     nombre = entrada.consulta;
   } else if (entrada.tipo === 'codigo') {
     nombre = exigir(await api.buscarCodigo(entrada.codigo)).nombre;
-    origen = 'codigo';
+    origen = verificado = 'codigo';
     avanzar(1);
   } else {
     // Todas las fotos del artículo (máximo 5), reducidas.
     const fotos = await Promise.all([entrada.uri, ...(entrada.extra ?? [])].slice(0, 5).map(reducirFoto));
     foto = fotos[0];
     avanzar(1);
-    // 1) Código de barras en cualquiera de las fotos: gratis y exacto.
-    for (const f of fotos) {
+    verificado = null;
+    const objeto = entrada.objeto ?? 0;
+    // 1) Código de barras en cualquiera de las fotos: gratis y exacto (es del aparato principal).
+    for (const f of objeto === 0 ? fotos : []) {
       const codigo = await codigoEnFoto(f);
       if (!codigo) continue;
       const r = await api.buscarCodigo(codigo);
       if (r.ok) {
         nombre = r.datos.nombre;
-        origen = 'codigo';
+        origen = verificado = 'codigo';
         break;
       }
     }
-    // 2) Modelo escrito en la etiqueta (se lee el texto de todas las fotos) y reconocido por el catálogo.
     if (!nombre) {
-      const lineas = (await Promise.all(fotos.map(leerEtiqueta))).flat();
-      const modelo = modeloEnEtiqueta(lineas);
+      const lineas = await Promise.all(fotos.map(leerEtiqueta));
+      const texto = objeto === 0 ? lineas.flat() : [];
+      const modelos = modelosEnEtiqueta(texto);
       avanzar(2);
-      if (modelo) {
+      // 2) Modelo escrito en la etiqueta y reconocido por completo en el catálogo.
+      for (const modelo of modelos) {
         const c = await api.buscarCatalogo(modelo);
         if (c.ok && c.datos.productos[0]?.completo) {
           catalogo = c.datos;
           nombre = c.datos.productos[0].nombre;
-          origen = 'etiqueta';
+          origen = verificado = 'etiqueta';
+          break;
         }
       }
-    }
-    // 3) Google Lens con la foto principal; si no reconoce nada, una vez más con la segunda.
-    if (!nombre) {
-      let r = await api.identificarFoto(fotos[0]);
-      if (!r.ok && r.status === 404 && fotos[1]) r = await api.identificarFoto(fotos[1]);
-      const identificado = exigir(r);
-      nombre = identificado.sugerido;
-      alternativas = identificado.candidatos;
-      lens = identificado.precios;
-      origen = 'lens';
+      // 3) Lo que parece ser. Una foto con una contraseña a la vista no se manda a ningún servicio.
+      if (!nombre) {
+        const cual = fotos.findIndex((_, i) => !traeContrasena(lineas[i]));
+        const segura = fotos[cual];
+        if (!segura) throw new Error('En la foto se alcanza a leer una contraseña, como la del WiFi. No la mandamos. Toma otra foto sin esa etiqueta.');
+        const rIa = await reconocerUnaVez([entrada.uri, ...(entrada.extra ?? [])][cual], segura);
+        if (!rIa.ok && rIa.status === 0) throw new SinConexion();
+        const visto = rIa.ok ? (rIa.datos.objetos[objeto] ?? rIa.datos.objetos[0]) : undefined;
+        if (rIa.ok && visto) {
+          const enEtiqueta = opcionEnEtiqueta(texto, [...(visto.familia ? [] : [visto.nombre]), ...visto.opciones]);
+          nombre = enEtiqueta ?? visto.nombre;
+          marca = visto.marca;
+          origen = enEtiqueta ? 'etiqueta' : 'ia';
+          verificado = enEtiqueta ? 'etiqueta' : null;
+          familia = !enEtiqueta && visto.familia;
+          opciones = opcionesDe(visto, enEtiqueta ? null : modelos[0]);
+          otrosObjetos = rIa.datos.objetos.map((o, i) => ({ nombre: o.nombre, objeto: i })).filter((o) => o.objeto !== rIa.datos.objetos.indexOf(visto));
+          if (rIa.datos.proveedor === 'respaldo') avisos.push('Gemini no estuvo disponible y se usó la IA de respaldo, que se equivoca más. Revisa bien el modelo.');
+        } else {
+          const identificado = exigir(await api.identificarFoto(segura));
+          nombre = identificado.sugerido;
+          opciones = identificado.candidatos.map((c) => ({ nombre: c, nota: null }));
+          lens = identificado.precios;
+          origen = 'lens';
+        }
+      }
+      if (lineas.some(traeContrasena)) avisos.push('En una foto se alcanza a leer una contraseña, como la del WiFi. Tápala antes de publicarla.');
     }
     avanzar(3);
   }
@@ -172,11 +246,15 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
 
   return {
     nombre,
-    marca: principal?.marca ?? null,
+    marca: principal?.marca ?? marca,
     categoria: catalogo?.categoria ?? null,
     // Si el principal no trae año, el de otra variante del mismo producto (mismo nombre completo).
     lanzamiento: principal?.lanzamiento ?? catalogo?.productos.find((p) => p.completo && p.lanzamiento)?.lanzamiento ?? null,
     origen,
+    verificado,
+    familia,
+    opciones,
+    otrosObjetos,
     alternativas: alternativas.filter((a) => a !== nombre).slice(0, 5),
     nuevos: rPrecios.ok ? rPrecios.datos.nuevos : null,
     usados: rPrecios.ok ? rPrecios.datos.usados : null,
@@ -208,6 +286,10 @@ export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) =>
     categoria: r.categoria,
     lanzamiento: r.lanzamiento ?? null,
     origen: 'ejemplo',
+    verificado: entrada.tipo === 'foto' ? null : entrada.tipo === 'codigo' ? 'codigo' : 'confirmado',
+    familia: false,
+    opciones: entrada.tipo === 'foto' ? ['Nintendo Switch OLED', 'Nintendo Switch V2'].map((nombre) => ({ nombre, nota: null })) : [],
+    otrosObjetos: [],
     alternativas: ['Nintendo Switch Lite Coral', 'Nintendo Switch OLED'],
     nuevos: { rango: r.nuevo, ofertas: r.ofertas.filter((o) => !o.usado).map(oferta) },
     usados: { rango: r.usado, ofertas: r.ofertas.filter((o) => o.usado).map(oferta) },

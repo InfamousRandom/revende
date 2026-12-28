@@ -24,6 +24,8 @@
   "r2_buckets": [
     { "binding": "FOTOS_ARTICULOS", "bucket_name": "revende-fotos" }
   ],
+  // IA de respaldo para reconocer fotos (worker/reconocer.js). Tope propio para no pasar lo gratuito.
+  "ai": { "binding": "AI", "remote": true },
   // Fotos temporales para Google Lens (lectura consistente desde cualquier región).
   "durable_objects": {
     "bindings": [{ "name": "FOTOS", "class_name": "FotoTemporal" }]

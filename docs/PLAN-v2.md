@@ -201,3 +201,97 @@ orden que eligió Pablo:
 ## Pendientes por decidir
 
 - [ ] Uso real de SerpApi después de un mes: ¿alcanza el plan gratis?
+
+## Revende 3: cámara en vivo, identificación verificada y Muse (pedido del 2026-12-28)
+
+Pedido completo de Pablo: cámara en vivo con varios objetos, estados "aproximado" y "verificado",
+código único por artículo (R-0042), sincronía con Muse (agente de Meta) por compartir y luego por
+conector MCP, precio medio de usados, Ajustes mínimos, cron nocturno y reporte mensual. Revende
+identifica; Muse solo publica con lo que Revende le da.
+
+### Decisiones (2026-12-28)
+
+| Tema | Decisión |
+| --- | --- |
+| Plataforma | Sigue la app nativa (APK). La cámara en vivo necesita APK nuevo (vision-camera). |
+| Veredicto | Se quita "Cómpralo / Regatea / No lo compres" (resultado y lote). La calculadora de precio máximo se queda. |
+| SerpApi | Google Shopping y Lens se quedan como fuente aparte, no como precio medio. |
+| Estados | Por publicar, publicado, apartado, vendido. Descartado se queda solo para Pablo (no lo ve Muse). |
+| Condición | Se queda la escala actual (sellado, como nuevo, usado bueno, con detalles), sin "para piezas"; se agrega trae cargador / trae caja. |
+| Fuente del precio | Cada precio dice de dónde salió y trae un botón "Ver anuncio" que abre la página solo si Pablo lo toca. |
+| Ajustes | Sí, pantalla mínima (ver CLAUDE.md). |
+| Web vieja | Se retira: todas las rutas exigen el código del dispositivo. Excepción: `/api/img/:id.jpg` de Lens (id aleatorio, dura minutos). |
+| IA | Proveedor intercambiable: Gemini Flash-Lite en capa gratuita (proyecto sin facturación) y Workers AI con visión de respaldo. Sin búsqueda de Google. |
+
+### Fase 0: validación (resultados del 2026-12-28)
+
+- [x] Gemini: la llave actual responde 402 "prepayment credits are depleted" (proyecto con prepago).
+      En `.dev.vars` está vacía. El código usa `gemini-3-flash-preview` con `google_search` y no
+      hay ruta para identificar fotos. Llave nueva de Pablo
+      en `.dev.vars` (2026-12-28): responde bien, sin el 402.
+- [x] eBay Browse API: funciona con token de app, sin aprobación extra. Usados por palabra y por
+      GTIN (UPC 12 y EAN 13 responden). Convierte a MXN con su tipo de cambio (USD 19.86 vs 19.96 de
+      Frankfurter). Trae vendedores de EE. UU., Japón, Europa, etc. y basura (cajas vacías): hay que
+      filtrar. Exención de borrado de cuentas ya aprobada y es veraz (no se guardan datos de usuarios).
+- [x] Mercado Libre: `/products/search` sí; `/products/{id}/items` ahora responde 403
+      "At least one policy returned UNAUTHORIZED" (también con `condition=used`). **No da usados.**
+      Se queda solo para nombre oficial, marca y año.
+- [x] Workers AI responde (10,000 neuronas gratis al día). Prueba preliminar con 5 fotos de eBay, un
+      aparato principal por foto (no sustituye las 20 fotos de Pablo):
+  - Gemma 4 (`@cf/google/gemma-4-26b-a4b-it`) con `chat_template_kwargs: {enable_thinking: false}`:
+    1.5 a 6 s, 4 a 11 neuronas por foto, recuadros precisos. Modelo exacto 1 de 5 (la cámara, con el
+    modelo impreso); en las otras 4 dio un nombre general, sin errores. Con razonamiento tarda de 7
+    a 40 s y falló 2 (Switch Lite, Xbox original).
+  - Llama 4 Scout (`@cf/meta/llama-4-scout-17b-16e-instruct`): 1 a 5 s, 25 a 43 neuronas, recuadros
+    malos. Modelo exacto 2 de 5 y un error con confianza 0.9 (Series S como Series X).
+  - La confianza que reporta la IA no sirve para dar por bueno un modelo: siempre "aproximado".
+- [ ] **(Pablo)** Confirmar que la cuenta de Cloudflare está en plan Free (en Paid cobra el excedente).
+- [x] Gemini Flash-Lite, misma prueba preliminar de 5 fotos (JSON directo, sin búsqueda, 1.5 a 9 s, unos
+      1,300 tokens por foto, recuadros precisos): `gemini-3.1-flash-lite` 4 de 5 modelos exactos;
+      `gemini-3.5-flash-lite` 3 de 5. Fallas, todas con confianza 0.95: JBL Flip 7 como Flip 6 (los dos)
+      y Sony XM4 como XM3 (3.5). `gemini-2.5-flash-lite` ya no acepta cuentas nuevas. El 3.5 a veces
+      anida el recuadro (`[[...]]`): usar `responseSchema` y validar en el Worker.
+- [ ] **(Pablo)** Ver en AI Studio los límites diarios reales del proyecto (la API no los informa).
+- [x] 18 fotos reales de Pablo pasadas por Gemini 3.1 y 3.5 Flash-Lite y Gemma 4 (2026-12-28; carpeta
+      `fotos-prueba/`, fuera de Git). Pablo confirmó el modelo de 13 (1 a 10, 13, 14 y 15); 11, 12, 16,
+      17 y 18 quedan sin calificar.
+
+  | 13 fotos confirmadas | Correcto o entre candidatos | Familia bien, versión no | Equivocado |
+  | --- | --- | --- | --- |
+  | `gemini-3.1-flash-lite` | 9 | 1 | 3 |
+  | `gemini-3.5-flash-lite` | 8 | 3 | 2 |
+  | Gemma 4 | 4 | 4 | 5 |
+
+  - Modelos confirmados: 1 Crosley Cruiser, 2 Blue Yeti, 3 Dell D6000, 4 Google Home, 5 Apple Keyboard
+    A1243, 6 Netgear R8000, 7 R7000 o R7000P, 8 Orbi serie RBK750, 9 Bose SoundLink Color II, 10 Dyson V10,
+    13 Echo Spot 1.ª gen, 14 Astro A40 TR + MixAmp Pro TR, 15 Dell HD22Q.
+  - Los dos Gemini confundieron 10 (V11) y 15 (WD15); el 3.1 además 3 (WD19).
+  - Elección: `gemini-3.1-flash-lite` principal y Gemma 4 de respaldo. La diferencia entre los dos Gemini
+    es mínima con esta muestra; el modelo debe poder cambiarse en un solo lugar.
+  - La IA rara vez distingue la versión exacta (routers, bocinas, docks): da familia y candidatos, y a
+    veces el modelo correcto no viene entre ellos. La app necesita "Ninguno de estos" y leer etiqueta.
+  - En la capa gratuita hay límite por minuto (429 al pasar ~17 fotos en un minuto) y 503 ocasionales:
+    reintentar una vez y luego pasar a Gemma.
+  - Las fotos pueden traer datos sensibles (la etiqueta del router con la clave WiFi): avisar.
+- [x] Comparar Gemini y Workers AI con fotos de Pablo (13 calificadas de 18; el pedido era de 20).
+- [ ] Muse: **(Pablo)** probar compartir fotos y texto desde Android y si deja crear un conector
+      con URL. Su soporte de MCP no está en la documentación de Meta (solo fuentes de terceros).
+- [ ] **(Pablo)** CSV de ejemplo exportado de Muse.
+
+### Fase 1: identificar una foto, aproximado o verificado (programada el 2026-12-28, sin publicar)
+
+- [x] `POST /api/reconocer` (`worker/reconocer.js`): Gemini 3.1 Flash-Lite, y Gemma 4 si Gemini falla o llega a su
+      límite. Los proveedores se cambian en `PROVEEDORES`. Memoria por foto (7 días), contador diario en D1
+      (`uso_ia`) y tope de 9,000 neuronas al día, para que Workers AI nunca cobre. Exige el código del dispositivo.
+- [x] Orden en la app: código de barras, etiqueta (se lee en el celular), IA y, solo si la IA no pudo, Google Lens.
+- [x] Verificado (`operaciones.verificado_por`): código, etiqueta o confirmado por Pablo. Lo aproximado no se
+      puede registrar, ni en lote, ni sirve para anotar precios vistos. Lo ya registrado quedó como confirmado.
+- [x] "Ninguno de estos", "Leer la etiqueta" y elegir otro aparato de la misma foto. Corregir recalcula precios
+      y se ofrece primero la próxima vez (`correcciones`).
+- [x] Una foto con una contraseña a la vista (WiFi) no se manda a ningún servicio.
+- [x] Se quitó el veredicto (resultado, lote y registro); la calculadora solo hace cuentas.
+- [x] Probado en local con las fotos de Pablo. Con `temperature: 0` las respuestas son estables; el acierto varía
+      algo entre configuraciones (la 7 salió R7000 en una prueba y R6400 en otra).
+- [ ] **(Pablo)** Probar en el celular lo que no se puede probar en la computadora: cámara, lectura de etiqueta y
+      de código de barras, y el aviso de contraseña.
+- [ ] Publicar: primero push (Worker y migración 0005), luego `npm run actualizar`. No necesita APK nuevo.
