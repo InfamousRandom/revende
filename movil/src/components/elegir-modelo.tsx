@@ -14,7 +14,7 @@ export function ElegirModelo({
   onElegir,
   onEtiqueta,
 }: {
-  r: Pick<Resultado, 'nombre' | 'familia' | 'opciones'>;
+  r: Pick<Resultado, 'nombre' | 'familia' | 'sinModelo' | 'opciones'>;
   onElegir: (nombre: string) => void;
   onEtiqueta?: () => void;
 }) {
@@ -26,12 +26,14 @@ export function ElegirModelo({
   return (
     <View style={{ gap: Spacing.sm }}>
       <ThemedText type="chico" themeColor="textoSecundario">
-        {r.familia
+        {r.sinModelo
+          ? 'En las fotos no se alcanza a ver el modelo. Toma de cerca la etiqueta de abajo o de atrás, o escríbelo.'
+          : r.familia
           ? 'Por la foto no se distingue la versión. ¿Cuál es? Si no sabes, búscala en la etiqueta.'
           : 'Lo reconocimos solo por cómo se ve. Confírmalo antes de guardarlo.'}
       </ThemedText>
 
-      {r.familia ? null : <Opcion texto={r.nombre} nota="Sí, es este" onPress={() => onElegir(r.nombre)} />}
+      {r.familia || r.sinModelo ? null : <Opcion texto={r.nombre} nota="Sí, es este" onPress={() => onElegir(r.nombre)} />}
       {r.opciones.map((o) => (
         <Opcion key={o.nombre} texto={o.nombre} nota={o.nota} onPress={() => onElegir(o.nombre)} />
       ))}
@@ -53,7 +55,7 @@ export function ElegirModelo({
           {escrito.length >= 2 ? <Boton texto="Usar este modelo" onPress={() => onElegir(escrito)} /> : null}
         </View>
       ) : (
-        <Boton texto="Ninguno de estos" variante="secundario" Icono={PencilLine} onPress={() => setEscribiendo(true)} />
+        <Boton texto={r.sinModelo && !r.opciones.length ? 'Escribir el modelo' : 'Ninguno de estos'} variante="secundario" Icono={PencilLine} onPress={() => setEscribiendo(true)} />
       )}
       {onEtiqueta ? <Boton texto="Leer la etiqueta" variante="secundario" Icono={ScanText} onPress={onEtiqueta} /> : null}
     </View>

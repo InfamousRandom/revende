@@ -1,5 +1,6 @@
 // Worker de Revende: sirve la app (archivos de ./out) y las rutas /api.
 import { DurableObject } from 'cloudflare:workers';
+import { comparador, sinIncluidos } from './coincide.js';
 import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './util.js';
 import { catalogo, codigoDeBarras } from './catalogo.js';
 import { cartas } from './cartas.js';
@@ -174,7 +175,7 @@ async function analizar(request, env) {
 // ---------- /api/precios: precios de nuevo con SerpApi (Google Shopping, Mexico) ----------
 
 const CACHE_SEGUNDOS = 24 * 60 * 60;
-const VERSION_CACHE = 'precios3'; // cambia si cambia la forma de la respuesta
+const VERSION_CACHE = 'precios4'; // cambia si cambia la forma de la respuesta
 const UMBRAL_BAJO = 0.35; // menos del 35 % de la mediana: casi seguro accesorio o producto distinto
 const UMBRAL_ALTO = 2; // mas del doble de la mediana: paquete, edicion especial u otro producto
 const PALABRAS_ACCESORIO = [
@@ -212,7 +213,7 @@ function aOferta(r) {
   };
 }
 
-// Marca (no quita) lo que parece accesorio, paquete o precio fuera de lo normal.
+// Marca (no quita) lo que es de otro modelo, parece accesorio o paquete, o trae un precio fuera de lo normal.
 function marcarAtipicos(ofertas, consulta) {
   const consultaNorm = normalizar(consulta);
   const sinBuscar = (lista) => lista.filter((p) => !consultaNorm.includes(p));
@@ -220,11 +221,14 @@ function marcarAtipicos(ofertas, consulta) {
   const paquetes = sinBuscar(PALABRAS_PAQUETE);
   const tiene = (t, lista) => lista.some((p) => t.includes(` ${p} `) || t.includes(` ${p}s `) || t.includes(` ${p}es `));
 
+  const comparar = comparador(consulta);
   for (const o of ofertas) {
-    const t = ` ${normalizar(o.titulo).replace(/[^a-z0-9+]+/g, ' ')} `;
-    if (tiene(t, accesorios)) o.aviso = 'Parece accesorio';
+    const t = sinIncluidos(o.titulo);
+    const aviso = comparar(o.titulo);
+    if (aviso) o.aviso = aviso;
+    else if (tiene(t, accesorios)) o.aviso = 'Parece accesorio';
     // Un "+" en el titulo casi siempre es paquete ("PS5 + juego"), salvo que se haya buscado asi.
-    else if (tiene(t, paquetes) || (!consultaNorm.includes('+') && t.includes('+'))) o.aviso = 'Parece paquete';
+    else if (tiene(t, paquetes) || (!consultaNorm.includes('+') && / \+/.test(t))) o.aviso = 'Parece paquete';
   }
   const normales = ofertas.filter((o) => !o.aviso);
   if (normales.length >= 3) {
@@ -238,13 +242,13 @@ function marcarAtipicos(ofertas, consulta) {
 }
 
 // Lista ordenada (normales primero, luego las marcadas) y rango calculado sin las marcadas.
-function resumir(ofertas) {
+function resumir(ofertas, minimo = 1) {
   const porPrecio = (a, b) => a.precio - b.precio;
   const normales = ofertas.filter((o) => !o.aviso).sort(porPrecio);
   const marcadas = ofertas.filter((o) => o.aviso).sort(porPrecio);
   const precios = normales.map((o) => o.precio);
   return {
-    rango: precios.length ? { min: precios[0], mediana: mediana(precios), max: precios[precios.length - 1] } : null,
+    rango: precios.length >= minimo ? { min: precios[0], mediana: mediana(precios), max: precios[precios.length - 1] } : null,
     ofertas: [...normales, ...marcadas],
   };
 }
@@ -325,7 +329,7 @@ async function precios(request, env) {
   }
 
   const nuevos = resumir(marcarAtipicos(ofertas.filter((o) => !o.usado), consulta));
-  const usados = resumir(marcarAtipicos(ofertas.filter((o) => o.usado), consulta));
+  const usados = resumir(marcarAtipicos(ofertas.filter((o) => o.usado), consulta), 3); // con 1 o 2 usados no hay precio típico
 
   // Nombre del producto: el titulo que contiene mas palabras de la consulta; si empatan, el mas corto.
   const palabrasConsulta = normalizar(consulta).split(' ');

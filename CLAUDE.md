@@ -59,6 +59,7 @@ producción hasta que la versión web de 2.0 la reemplace.
 - Identificación (Revende 3): `/api/reconocer` y `/api/correcciones` (`worker/reconocer.js`), solo con el código del
   dispositivo. Lo que dice la IA siempre es aproximado; solo lo verificado (código, etiqueta o Pablo) entra al
   inventario. La app no opina si conviene comprar. `wrangler dev` pide sesión de Cloudflare por el binding `AI`.
+  Todo precio de referencia pasa por `comparador` (`worker/coincide.js`): si el título no dice el modelo, se marca y no cuenta.
 - Rutas nuevas del Worker (2.0): `/api/emparejar`, `/api/operaciones/:id/fotos`, `/api/fotos/:id`
   (R2 `FOTOS_ARTICULOS`), `/api/catalogo` y `/api/codigo` (`worker/catalogo.js`), `/api/cartas`
   (`worker/cartas.js`), `/api/ebay` (`worker/ebay.js`, referencia internacional),

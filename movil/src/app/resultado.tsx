@@ -244,7 +244,7 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
 
         {!verificado ? (
           <Tarjeta style={{ gap: Spacing.md }}>
-            <ThemedText type="cuerpoFuerte">{r.familia ? '¿Cuál es exactamente?' : '¿Es este?'}</ThemedText>
+            <ThemedText type="cuerpoFuerte">{r.sinModelo ? '¿Qué modelo es?' : r.familia ? '¿Cuál es exactamente?' : '¿Es este?'}</ThemedText>
             <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
           </Tarjeta>
         ) : null}
@@ -295,13 +295,17 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
 
         {!verificado ? (
           <ThemedText type="chico" themeColor="textoSecundario">
-            Precios provisionales de «{r.nombre}». Se vuelven a buscar si eliges otro modelo.
+            {r.sinPrecios
+              ? 'Buscamos precios en cuanto elijas el modelo. Sin él saldrían los de otros aparatos.'
+              : `Precios provisionales de «${r.nombre}». Se vuelven a buscar si eliges otro modelo.`}
           </ThemedText>
         ) : null}
-        <View style={styles.dosColumnas}>
-          <Rango titulo="Nuevo" rango={r.nuevos?.rango ?? null} fuente="Google Shopping" />
-          <Rango titulo="Usado" rango={r.usados?.rango ?? null} fuente="Google Shopping" />
-        </View>
+        {r.sinPrecios ? null : (
+          <View style={styles.dosColumnas}>
+            <Rango titulo="Nuevo" rango={r.nuevos?.rango ?? null} fuente="Google Shopping" />
+            <Rango titulo="Usado" rango={r.usados?.rango ?? null} fuente="Google Shopping" />
+          </View>
+        )}
 
         {r.tusVentas ? (
           <Tarjeta style={{ gap: 2 }}>
@@ -597,7 +601,9 @@ function SeccionHistorial({ historial }: { historial: api.PrecioVisto[] }) {
 function SeccionEbay({ ebay }: { ebay: NonNullable<DatosResultado['ebay']> }) {
   const theme = useTheme();
   const [abierta, setAbierta] = useState(false);
-  const visibles = abierta ? ebay.ofertas : ebay.ofertas.slice(0, 4);
+  const cuentan = ebay.ofertas.filter((o) => !o.aviso);
+  const cerradas = cuentan.slice(0, 4);
+  const visibles = abierta ? ebay.ofertas : cerradas;
   return (
     <Tarjeta style={{ gap: Spacing.sm }}>
       <View style={styles.tituloSeccion}>
@@ -610,10 +616,14 @@ function SeccionEbay({ ebay }: { ebay: NonNullable<DatosResultado['ebay']> }) {
         <>
           <ThemedText type="subtitulo">{pesos(ebay.rango.mediana)}</ThemedText>
           <ThemedText type="chico" themeColor="textoTenue">
-            Usados, {pesos(ebay.rango.min)} – {pesos(ebay.rango.max)} · {ebay.total.toLocaleString('es-MX')} publicaciones con envío a México
+            Usados, {pesos(ebay.rango.min)} – {pesos(ebay.rango.max)} · {cuentan.length} publicaciones de este modelo
           </ThemedText>
         </>
-      ) : null}
+      ) : (
+        <ThemedText type="chico" themeColor="textoSecundario">
+          Sin datos: {cuentan.length ? `solo ${cuentan.length} de este modelo` : 'ninguna publicación dice ser este modelo'}.
+        </ThemedText>
+      )}
       {visibles.map((o, i) => (
         <Pressable
           key={`${o.link}-${i}`}
@@ -633,8 +643,8 @@ function SeccionEbay({ ebay }: { ebay: NonNullable<DatosResultado['ebay']> }) {
           <ThemedText type="cuerpoFuerte">{pesos(o.precio)}</ThemedText>
         </Pressable>
       ))}
-      {ebay.ofertas.length > 4 ? (
-        <Boton texto={abierta ? 'Ver menos' : `Ver las ${ebay.ofertas.length}`} variante="secundario" onPress={() => setAbierta((v) => !v)} />
+      {ebay.ofertas.length > cerradas.length ? (
+        <Boton texto={abierta ? 'Ver menos' : textoVerTodas(ebay.ofertas.length, cuentan.length)} variante="secundario" onPress={() => setAbierta((v) => !v)} />
       ) : null}
       <ThemedText type="etiqueta" themeColor="textoTenue">
         Es lo que piden en eBay, no lo que se vendió. Precio en pesos convertido por eBay
@@ -699,17 +709,28 @@ function Campo({ etiqueta, valor, onCambio, ayuda }: { etiqueta: string; valor: 
   );
 }
 
+const textoVerTodas = (total: number, cuentan: number) =>
+  total === cuentan ? `Ver los ${total}` : `Ver los ${total}, con ${total - cuentan} que no ${total - cuentan === 1 ? 'cuenta' : 'cuentan'}`;
+
 function ListaOfertas({ titulo, ofertas }: { titulo: string; ofertas: OfertaApi[] }) {
   const theme = useTheme();
   const [todas, setTodas] = useState(false);
   if (!ofertas.length) return null;
-  const visibles = todas ? ofertas : ofertas.slice(0, VISIBLES);
+  // Las de otro modelo, repuestos y lotes no cuentan para el precio: quedan detrás del botón.
+  const cuentan = ofertas.filter((o) => !o.aviso);
+  const cerradas = cuentan.slice(0, VISIBLES);
+  const visibles = todas ? ofertas : cerradas;
 
   return (
     <View style={{ gap: Spacing.sm }}>
       <ThemedText type="cuerpoFuerte">
-        {titulo} ({ofertas.length})
+        {titulo} ({cuentan.length})
       </ThemedText>
+      {cuentan.length ? null : (
+        <ThemedText type="chico" themeColor="textoSecundario">
+          Ninguno dice ser este modelo.
+        </ThemedText>
+      )}
       {visibles.map((o, i) => (
         <Pressable
           key={`${o.link}-${i}`}
@@ -733,8 +754,8 @@ function ListaOfertas({ titulo, ofertas }: { titulo: string; ofertas: OfertaApi[
           <ThemedText type="precio">{pesos(o.precio)}</ThemedText>
         </Pressable>
       ))}
-      {ofertas.length > VISIBLES ? (
-        <Boton texto={todas ? 'Ver menos' : `Ver los ${ofertas.length}`} variante="secundario" onPress={() => setTodas((v) => !v)} />
+      {ofertas.length > cerradas.length ? (
+        <Boton texto={todas ? 'Ver menos' : textoVerTodas(ofertas.length, cuentan.length)} variante="secundario" onPress={() => setTodas((v) => !v)} />
       ) : null}
     </View>
   );

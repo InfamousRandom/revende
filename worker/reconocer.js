@@ -1,26 +1,38 @@
 // Revende 3, Fase 1: reconocer los aparatos de una foto con IA gratuita.
 // Lo que sale de aquí siempre es "aproximado": la app lo verifica con etiqueta, código o Pablo.
 // Para cambiar de proveedor o de orden basta con tocar PROVEEDORES.
+import { esGenerico } from './coincide.js';
+import { modelosDelNumero } from './ebay.js';
 import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './util.js';
 
 const MODELO_GEMINI = 'gemini-3.1-flash-lite';
+const MODELO_GEMINI_DOS = 'gemini-3.5-flash-lite';
 const MODELO_RESPALDO = '@cf/google/gemma-4-26b-a4b-it';
 const MAX_BYTES = 1.5 * 1024 * 1024; // por foto; la app las manda reducidas (~150-300 KB)
 const MAX_FOTOS = 5;
 const TIPOS = ['image/jpeg', 'image/png', 'image/webp'];
-const VERSION = 'reconocer4'; // cambia si cambia la pregunta o la forma de la respuesta
+const VERSION = 'reconocer6'; // cambia si cambia la pregunta o la forma de la respuesta
 const DIA = 24 * 60 * 60;
 // Workers AI regala 10,000 neuronas al día. La app se detiene antes, para que nunca haya cobro.
 const TOPE_NEURONAS = 9000;
+const ESPERA_SEGUNDO = 5_000;
+class RespuestaIlegible extends Error {}
 const NEURONAS_DE_MAS = 45; // por foto, si no se sabe cuántas gastó
-const PAUSA_GEMINI = 'gemini-pausa';
 
 const PREGUNTA = `Identifica los aparatos electronicos de la foto. Para cada uno responde marca, modelo, candidatos, confianza (0 a 1) y recuadro [ymin,xmin,ymax,xmax] de 0 a 1000. Si la apariencia no permite distinguir la version exacta, pon en modelo la familia general y en candidatos los modelos posibles; si estas seguro, deja candidatos vacio. No adivines. Si no hay aparatos, responde la lista vacia. Responde SOLO JSON: {"objetos":[{"marca":"","modelo":"","candidatos":[],"confianza":0,"recuadro":[0,0,0,0]}]}`;
 
 // Varias fotos del mismo artículo: juntas aciertan mucho más que la primera sola (el modelo suele venir
-// abajo o atrás). `leido` hace que la IA busque el texto antes de guiarse por la forma; no se guarda.
-const PREGUNTA_VARIAS = (n) => `Las ${n} fotos son del MISMO articulo electronico, visto por distintos lados. Identifica solo ese articulo (el que se repite), no lo que haya alrededor. Lee todo el texto impreso en el, sobre todo la etiqueta: el modelo comercial, el numero de modelo (M/N, Model) y el numero de parte (P/N) mandan sobre la apariencia. Ojo: algunos numeros de modelo los comparten varios productos.
-Responde marca, modelo (nombre comercial), candidatos, confianza (0 a 1) y leido (el numero de modelo tal como se lee en las fotos; vacio si no se lee). Si ni la etiqueta ni la apariencia distinguen la version exacta, pon en modelo la familia general y en candidatos los modelos posibles; si estas seguro, deja candidatos vacio. No adivines ni inventes texto que no se lee. Responde SOLO JSON, sin explicaciones: {"objetos":[{"leido":"","marca":"","modelo":"","candidatos":[],"confianza":0}]}`;
+// abajo o atrás). Se pide el número impreso aparte del nombre comercial: muchas etiquetas solo dicen
+// "Cordless Mouse" y un número, y es el número el que lo identifica.
+const PREGUNTA_VARIAS = (n) => `Las ${n} fotos son del MISMO articulo electronico, visto por distintos lados. Identifica solo ese articulo (el que se repite), no lo que haya alrededor.
+Primero lee el texto impreso en el, sobre todo la etiqueta de abajo o de atras. Responde:
+- leido: los numeros que identifican el modelo, tal como se leen (M/N, Model, Modelo, P/N, FCC ID), el mas util primero. Nunca numeros de serie (S/N), MAC, PIN, redes ni contrasenas. Solo lo que de verdad se ve escrito en alguna foto: si ninguna muestra la etiqueta, lista vacia.
+- marca.
+- tipo: que es, en espanol y en pocas palabras ("Mouse inalambrico").
+- modelo: el nombre comercial con el que se vende, deducido del numero leido o de la apariencia (por ejemplo "MX Revolution", "K360", "R8000"). Una descripcion como "Cordless Mouse", "Wireless Keyboard" o "Router" NO es un modelo, aunque venga impresa. Si no sabes el nombre comercial, deja modelo vacio.
+- candidatos: si ni la etiqueta ni la apariencia distinguen la version exacta, los modelos posibles; si estas seguro, lista vacia. Algunos numeros de modelo los comparten varios productos.
+- confianza (0 a 1) en el modelo.
+No adivines ni inventes texto que no se lee. Responde SOLO JSON, sin explicaciones: {"objetos":[{"leido":[],"marca":"","tipo":"","modelo":"","candidatos":[],"confianza":0}]}`;
 const preguntaPara = (fotos) => (fotos.length > 1 ? PREGUNTA_VARIAS(fotos.length) : PREGUNTA);
 
 const TEXTO = { type: 'STRING' };
@@ -49,7 +61,7 @@ const ESQUEMA_VARIAS = structuredClone(ESQUEMA);
 {
   const articulo = ESQUEMA_VARIAS.properties.objetos.items;
   delete articulo.properties.recuadro; // es un solo artículo: no hace falta ubicarlo
-  articulo.properties = { leido: TEXTO, ...articulo.properties };
+  articulo.properties = { leido: { type: 'ARRAY', items: TEXTO }, tipo: TEXTO, ...articulo.properties };
   articulo.required = Object.keys(articulo.properties);
 }
 
@@ -57,38 +69,37 @@ const ESQUEMA_VARIAS = structuredClone(ESQUEMA);
 
 const fechaEn = (zona) => new Intl.DateTimeFormat('en-CA', { timeZone: zona }).format(new Date());
 
-const gemini = {
-  id: 'gemini',
+// Cada modelo de Gemini tiene su propia cuota gratis; si uno está saturado se prueba el otro.
+const deGemini = (id, modelo, limite) => ({
+  id,
+  esGemini: true,
   hoy: () => fechaEn('America/Los_Angeles'), // la cuota gratis se reinicia a medianoche del Pacífico
   async disponible(env) {
-    return Boolean(env.GEMINI_API_KEY) && !(await env.CACHE?.get(PAUSA_GEMINI));
+    return Boolean(env.GEMINI_API_KEY) && !(await env.CACHE?.get(`pausa-${id}`));
   },
   async preguntar(env, fotos, tipo) {
-    const pedir = () =>
-      fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.IA_MODELO_GEMINI || MODELO_GEMINI}:generateContent`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(12_000),
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [...fotos.map((data) => ({ inlineData: { mimeType: tipo, data } })), { text: preguntaPara(fotos) }] }],
-          generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: fotos.length > 1 ? ESQUEMA_VARIAS : ESQUEMA },
-        }),
-      });
-    let r = await pedir();
-    if (r.status === 503) {
-      await new Promise((listo) => setTimeout(listo, 1000));
-      r = await pedir();
-    }
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo(env)}:generateContent`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(limite),
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [...fotos.map((data) => ({ inlineData: { mimeType: tipo, data } })), { text: preguntaPara(fotos) }] }],
+        generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: fotos.length > 1 ? ESQUEMA_VARIAS : ESQUEMA },
+      }),
+    });
     if (!r.ok) {
       const detalle = await r.text();
       // Sin cuota: no insistir. Si se acabó la del día se vuelve a probar cada hora; si es la del minuto, en 60 s.
-      if (r.status === 429) await env.CACHE?.put(PAUSA_GEMINI, '1', { expirationTtl: /PerDay/i.test(detalle) ? 3600 : 60 });
-      throw new Error(`Gemini respondió ${r.status}`);
+      if (r.status === 429) await env.CACHE?.put(`pausa-${id}`, '1', { expirationTtl: /PerDay/i.test(detalle) ? 3600 : 60 });
+      throw new Error(`${id} respondió ${r.status}`);
     }
     const datos = await r.json();
     return { texto: (datos.candidates?.[0]?.content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('') };
   },
-};
+});
+
+const gemini = deGemini('gemini', (env) => env.IA_MODELO_GEMINI || MODELO_GEMINI, 9_000);
+const geminiDos = deGemini('gemini-dos', () => MODELO_GEMINI_DOS, 10_000);
 
 const workersAi = {
   id: 'respaldo',
@@ -121,7 +132,7 @@ const workersAi = {
   },
 };
 
-const PROVEEDORES = [gemini, workersAi];
+const PROVEEDORES = [gemini, geminiDos, workersAi];
 
 async function contar(env, proveedor, { fallo = false, neuronas = 0 } = {}) {
   if (!env.DB) return;
@@ -144,6 +155,26 @@ export function nombreCompleto(marca, modelo) {
   return !primera || normalizar(modelo).split(' ').includes(primera) ? modelo : `${marca} ${modelo}`;
 }
 
+// De lo leído en la etiqueta solo sirve lo que identifica el modelo; series, redes y claves nunca salen de aquí.
+const DATO_PRIVADO = /\b(s\/?n|serial|serie|mac|pin|ssid|wpa2?|wep|key|clave|contrase\w*|password|imei|meid)\b/i;
+const NO_ES_MODELO = /^(fcc( id)?|ic|pid|upc|ean|cmiit( id)?|can ices\S*)\b/i;
+/** ["M/N: M-RBB93", "P/N: 852555-0000", "S/N: LZ1"] → ["M-RBB93"]; el número de parte solo si no hay otro. */
+export function numerosLeidos(leido) {
+  const modelos = [];
+  const partes = [];
+  for (const crudo of Array.isArray(leido) ? leido : [leido]) {
+    const t = limpio(crudo);
+    if (!t || DATO_PRIVADO.test(t) || NO_ES_MODELO.test(t)) continue;
+    const m = /^(m\/n|model(?:o)?(?: ?(?:no|number|num)\.?)?|p\/n|part(?: ?(?:no|number)\.?)?)?\s*[:.#]?\s*(.+)$/i.exec(t);
+    const valor = m[2].split(/[\s,;]+/)[0].replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
+    if (valor.length < 3 || valor.length > 20 || !/\d/.test(valor)) continue;
+    const deParte = /^p/i.test(m[1] ?? '');
+    if (deParte) partes.push(valor);
+    else if (/[a-z]/i.test(valor) || m[1]) modelos.push(valor);
+  }
+  return [...new Set(modelos.length ? modelos : partes)].slice(0, 3);
+}
+
 /** Valida lo que contestó la IA; lo que no cumple se descarta. null si no se pudo leer. */
 export function leerObjetos(texto) {
   // El respaldo a veces agrega explicaciones o repite la respuesta: vale el primer bloque.
@@ -159,29 +190,62 @@ export function leerObjetos(texto) {
 
   return lista
     .map((o) => {
-      const modelo = limpio(o?.modelo);
+      const marca = SIN_MARCA.test(normalizar(o?.marca)) ? null : limpio(o.marca);
+      const numeros = numerosLeidos(o?.leido);
+      let modelo = SIN_MARCA.test(normalizar(o?.modelo)) ? '' : limpio(o.modelo);
+      // "Cordless Mouse" no es un modelo aunque venga impreso: vale más el número de la etiqueta.
+      let deNumero = false;
+      let sinModelo = !modelo || esGenerico(nombreCompleto(marca ?? '', modelo));
+      if (sinModelo && numeros.length) {
+        modelo = numeros[0];
+        sinModelo = false;
+        deNumero = true;
+      }
+      modelo ||= limpio(o?.tipo);
       if (!modelo) return null;
-      const marca = SIN_MARCA.test(normalizar(o.marca)) ? null : limpio(o.marca);
-      const nombre = nombreCompleto(marca ?? '', modelo);
+      let nombre = nombreCompleto(marca ?? '', modelo);
       const vistos = new Set();
       const opciones = (Array.isArray(o.candidatos) ? o.candidatos : [])
         .map((c) => limpio(c))
         .filter(Boolean)
         .map((c) => nombreCompleto(marca ?? '', c))
-        .filter((c) => !vistos.has(normalizar(c)) && vistos.add(normalizar(c)))
+        .filter((c) => !esGenerico(c) && !vistos.has(normalizar(c)) && vistos.add(normalizar(c)))
         .slice(0, 6);
+      // "N600" con WNDR3400 en la etiqueta y opciones WNDR3400v1, v2…: el número dice más que la familia.
+      // Uno que ninguna opción trae (M-U0026) lo comparten varios modelos y no decide.
+      const decide = numeros.find((n) => opciones.some((c) => normalizar(c).includes(normalizar(n))) && !normalizar(modelo).includes(normalizar(n)));
+      if (decide) nombre = nombreCompleto(marca ?? '', decide);
       // Familia: hay varias versiones posibles y el nombre dado no es una de ellas ("Nighthawk").
-      const familia = opciones.length > 0 && !opciones.some((c) => normalizar(c) === normalizar(nombre));
+      const familia = !decide && opciones.length > 0 && !opciones.some((c) => normalizar(c) === normalizar(nombre));
       const r = (Array.isArray(o.recuadro?.[0]) ? o.recuadro[0] : o.recuadro)?.map?.(Number);
       const recuadro =
         r?.length === 4 && r.every((n) => n >= 0 && n <= 1000) && r[2] > r[0] && r[3] > r[1] ? r : null;
       const confianza = Math.min(1, Math.max(0, Number(o.confianza) || 0));
-      return { nombre, marca, familia, opciones: opciones.filter((c) => normalizar(c) !== normalizar(nombre)), confianza, recuadro };
+      return { nombre, marca, familia, sinModelo, numeros, deNumero, opciones: opciones.filter((c) => normalizar(c) !== normalizar(nombre)), confianza, recuadro };
     })
     .filter(Boolean)
     // Primero el que ocupa más espacio en la foto.
     .sort((a, b) => area(b.recuadro) - area(a.recuadro))
     .slice(0, 12);
+}
+
+// El número de la etiqueta casi nunca es el nombre con el que se vende. Los anuncios que lo traen dicen
+// cuáles son: corrige a la IA si dijo otro, y si lo comparten varios modelos, quedan como opciones.
+async function conSuNumero(env, objeto) {
+  const numero = objeto.numeros[0];
+  // Si la IA ya dio ese número como modelo (M185, R8000) no hay nada que averiguar.
+  if (!numero || (!objeto.deNumero && normalizar(objeto.nombre).includes(normalizar(numero)))) return objeto;
+  const modelos = await modelosDelNumero(env, objeto.marca, numero).catch(() => []);
+  if (!modelos.length) return objeto;
+  const nombres = modelos.map((m) => nombreCompleto(objeto.marca ?? '', m));
+  const junto = (t) => normalizar(t).replace(/[^a-z0-9]/g, '');
+  const esUno = nombres.some((n) => junto(objeto.nombre).includes(junto(n)) || junto(n).includes(junto(objeto.nombre)));
+  // Si la etiqueta trae el nombre comercial tal cual ("B100" además de "M-U0026"), ese manda.
+  const impreso = objeto.numeros.some((n) => junto(objeto.nombre).endsWith(junto(n)));
+  const nombre = esUno || (impreso && objeto.numeros.length > 1) ? objeto.nombre : nombres[0];
+  const vistos = new Set([junto(nombre)]);
+  const opciones = [...nombres, ...(nombre === objeto.nombre ? [] : [objeto.nombre]), ...objeto.opciones].filter((o) => !vistos.has(junto(o)) && vistos.add(junto(o)));
+  return { ...objeto, nombre, familia: false, opciones: opciones.slice(0, 6) };
 }
 
 const area = (r) => (r ? (r[2] - r[0]) * (r[3] - r[1]) : 0);
@@ -260,21 +324,36 @@ export async function reconocer(request, env) {
   if (guardado) return responder(guardado, true);
 
   const enBase64 = fotos.map(aBase64);
-  for (const p of PROVEEDORES) {
-    if (!(await p.disponible(env))) continue;
+  const intentar = async (p) => {
+    if (!(await p.disponible(env))) throw new Error(`${p.id} no está disponible`);
     try {
       const { texto, neuronas } = await p.preguntar(env, enBase64, tipo);
       const objetos = leerObjetos(texto);
       await contar(env, p, { fallo: !objetos, neuronas });
-      if (!objetos) continue;
-      const resultado = { objetos, proveedor: p.id };
-      // Lo del respaldo se recuerda poco, para volver a preguntarle a Gemini cuando se pueda.
-      await env.CACHE?.put(clave, JSON.stringify(resultado), { expirationTtl: p === gemini ? 7 * DIA : 3600 });
-      return responder(resultado, false);
+      if (!objetos) throw new RespuestaIlegible(`${p.id} contestó algo ilegible`);
+      return { objetos, p };
     } catch (e) {
-      console.error('reconocer', p.id, String(e).slice(0, 200));
-      await contar(env, p, { fallo: true, neuronas: p === workersAi ? NEURONAS_DE_MAS * fotos.length : 0 });
+      console.error('reconocer', String(e).slice(0, 200));
+      if (!(e instanceof RespuestaIlegible)) await contar(env, p, { fallo: true, neuronas: p === workersAi ? NEURONAS_DE_MAS * fotos.length : 0 });
+      throw e;
     }
+  };
+  // Si el primer Gemini falla o no contesta en 5 s se pregunta también al segundo; vale el que conteste
+  // antes. El respaldo, que se equivoca más, solo si ninguno pudo.
+  const primero = intentar(gemini);
+  const segundo = Promise.race([primero.then(() => true, () => false), new Promise((r) => setTimeout(() => r(false), ESPERA_SEGUNDO))]).then((listo) =>
+    listo ? primero : intentar(geminiDos),
+  );
+  const visto = await Promise.any([primero, segundo])
+    .catch(() => intentar(workersAi))
+    .catch(() => null);
+  if (visto) {
+    const { objetos, p } = visto;
+    if (objetos[0]) objetos[0] = await conSuNumero(env, objetos[0]);
+    const resultado = { objetos: objetos.map(({ deNumero, ...o }) => o), proveedor: p.esGemini ? 'gemini' : p.id };
+    // Lo del respaldo se recuerda poco, para volver a preguntarle a Gemini cuando se pueda.
+    await env.CACHE?.put(clave, JSON.stringify(resultado), { expirationTtl: p.esGemini ? 7 * DIA : 3600 });
+    return responder(resultado, false);
   }
   return json({ ok: false, error: 'La IA gratuita no está disponible en este momento.' }, 503);
 }

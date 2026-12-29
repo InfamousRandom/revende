@@ -299,3 +299,10 @@ identifica; Muse solo publica con lo que Revende le da.
       primera foto. Ahora manda todas las del artículo (hasta 5) en una sola consulta (`?tamanos=`). Medido con 10 mouse
       Logitech de anuncios de eBay: nombre principal correcto en 3 de 10 con una foto y en 8 de 10 con todas.
       La etiqueta solo verifica si la marca del catálogo coincide ("M110" también es una bomba de aceite).
+- [ ] Segunda corrección (2026-12-29). A Pablo le salió "Logitech Cordless Mouse", que es una
+      descripción, y con eso las referencias mezclaban cualquier mouse ($2,194 típico):
+      - Una descripción ya no cuenta como modelo. Se usa el número de la etiqueta (M/N) y se busca en los títulos de eBay con
+        qué nombres se vende (M-U0026 → B100, M100, M90). Sin modelo o con solo la familia no se buscan precios.
+      - `worker/coincide.js`: Google, eBay y Mercado Libre solo cuentan anuncios cuyo título dice el modelo; otro modelo, otra
+        versión, refacciones, lotes y libros se marcan y quedan detrás de un botón. Usados y eBay: mínimo 3 para dar precio típico.
+      - Segundo Gemini gratis (`gemini-3.5-flash-lite`) si el primero falla o tarda más de 5 s; Gemma queda al final.

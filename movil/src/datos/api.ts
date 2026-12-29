@@ -216,6 +216,10 @@ export type ObjetoReconocido = {
   marca: string | null;
   /** El nombre es de una familia: la foto no alcanza para saber la versión. */
   familia: boolean;
+  /** Solo se sabe qué es ("Logitech Mouse inalámbrico"), no cuál. */
+  sinModelo: boolean;
+  /** Números de modelo leídos en la etiqueta. */
+  numeros: string[];
   /** Otros modelos posibles según la IA. */
   opciones: string[];
   /** Lo que ya corregiste cuando la IA dijo este mismo nombre. */

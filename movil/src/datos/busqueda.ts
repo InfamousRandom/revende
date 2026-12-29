@@ -34,6 +34,10 @@ export type Resultado = {
   verificado: VerificadoPor | null;
   /** El nombre es de una familia y falta elegir la versión. */
   familia: boolean;
+  /** Solo se sabe qué es, no el modelo. */
+  sinModelo: boolean;
+  /** Falta elegir el modelo: no se buscaron precios porque serían de otros aparatos. */
+  sinPrecios: boolean;
   /** Modelos entre los que puede elegir Pablo si es aproximado. */
   opciones: { nombre: string; nota: string | null }[];
   /** Los demás aparatos que se ven en la foto; `objeto` sirve para buscar ese. */
@@ -71,6 +75,8 @@ export function completarResultado(r: Resultado): Resultado {
     ...r,
     verificado: r.verificado !== undefined ? r.verificado : porFoto ? null : r.origen === 'codigo' || r.origen === 'etiqueta' ? r.origen : 'confirmado',
     familia: r.familia ?? false,
+    sinModelo: r.sinModelo ?? false,
+    sinPrecios: r.sinPrecios ?? false,
     opciones: r.opciones ?? (porFoto ? r.alternativas.map((nombre) => ({ nombre, nota: null })) : []),
     otrosObjetos: r.otrosObjetos ?? [],
   };
@@ -135,7 +141,7 @@ async function reconocerUnaVez(originales: string[], reducidas: string[]) {
 // Primero lo leído en la etiqueta y lo ya corregido antes; luego lo que propone la IA.
 function opcionesDe(visto: api.ObjetoReconocido, leido: string | null | undefined): Resultado['opciones'] {
   const lista = [
-    ...(leido ? [{ nombre: visto.marca ? `${visto.marca} ${leido}` : leido, nota: 'Leído en la etiqueta' }] : []),
+    ...(leido ? [{ nombre: visto.marca ? `${visto.marca} ${leido}` : leido, nota: 'Número leído en la etiqueta' }] : []),
     ...visto.corregidos.map((nombre) => ({ nombre, nota: 'Lo corregiste así antes' })),
     ...visto.opciones.map((nombre) => ({ nombre, nota: null })),
   ];
@@ -154,6 +160,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
   const avisos: string[] = [];
   let verificado: Resultado['verificado'] = 'confirmado';
   let familia = false;
+  let sinModelo = false;
   let marca: string | null = null;
   let opciones: Resultado['opciones'] = [];
   let otrosObjetos: Resultado['otrosObjetos'] = [];
@@ -199,7 +206,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
       marca = visto?.marca ?? null;
       // 3) Se verifica si la etiqueta trae el número de una de las opciones, o si el catálogo tiene ese
       //    modelo completo y de la misma marca.
-      const enEtiqueta = visto ? opcionEnEtiqueta(texto, [...(visto.familia ? [] : [visto.nombre]), ...visto.opciones]) : null;
+      const enEtiqueta = visto ? opcionEnEtiqueta(texto, [...(visto.familia || visto.sinModelo ? [] : [visto.nombre]), ...visto.opciones]) : null;
       if (enEtiqueta) nombre = enEtiqueta;
       for (const modelo of nombre ? [] : modelos) {
         const c = await api.buscarCatalogo(marca ? `${marca} ${modelo}` : modelo);
@@ -216,8 +223,9 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
           nombre = visto.nombre;
           origen = 'ia';
           familia = visto.familia;
+          sinModelo = visto.sinModelo;
         }
-        opciones = opcionesDe(visto, verificado ? null : modelos[0]);
+        opciones = opcionesDe(visto, verificado ? null : (modelos[0] ?? visto.numeros[0]));
         otrosObjetos = objetos.map((o, i) => ({ nombre: o.nombre, objeto: i })).filter((o) => o.objeto !== objetos.indexOf(visto));
         if (rIa?.ok && rIa.datos.proveedor === 'respaldo' && !verificado) avisos.push('Gemini no estuvo disponible y se usó la IA de respaldo, que se equivoca más. Revisa bien el modelo.');
       } else if (!nombre) {
@@ -232,6 +240,15 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
       if (lineas.some(traeContrasena)) avisos.push('En una foto se alcanza a leer una contraseña, como la del WiFi. Tápala antes de publicarla.');
     }
     avanzar(3);
+  }
+
+  // Con una familia ("Nighthawk") o sin modelo ("Mouse inalámbrico") los precios serían de otros
+  // aparatos: se buscan hasta que Pablo elija cuál es. Así tampoco se gasta una búsqueda.
+  if (!verificado && (familia || sinModelo)) {
+    return {
+      nombre, marca, categoria: null, lanzamiento: null, origen, verificado, familia, sinModelo, sinPrecios: true, opciones, otrosObjetos,
+      alternativas: [], nuevos: null, usados: null, mercadoLibre: null, lens, tusVentas: null, producto: null, capturas: [], historial: [], ebay: null, foto, avisos,
+    };
   }
 
   const [rPrecios, rCatalogo, rEbay] = await Promise.all([
@@ -260,6 +277,8 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     origen,
     verificado,
     familia,
+    sinModelo,
+    sinPrecios: false,
     opciones,
     otrosObjetos,
     alternativas: alternativas.filter((a) => a !== nombre).slice(0, 5),
@@ -295,6 +314,8 @@ export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) =>
     origen: 'ejemplo',
     verificado: entrada.tipo === 'foto' ? null : entrada.tipo === 'codigo' ? 'codigo' : 'confirmado',
     familia: false,
+    sinModelo: false,
+    sinPrecios: false,
     opciones: entrada.tipo === 'foto' ? ['Nintendo Switch OLED', 'Nintendo Switch V2'].map((nombre) => ({ nombre, nota: null })) : [],
     otrosObjetos: [],
     alternativas: ['Nintendo Switch Lite Coral', 'Nintendo Switch OLED'],

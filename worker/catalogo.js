@@ -1,12 +1,13 @@
 // Revende 2.0, Fase V3: catálogo de Mercado Libre (nombre oficial, marca, modelo, año y precios de
 // nuevo cuando hay) y código de barras → nombre (UPCitemdb). Ninguna de las dos gasta SerpApi.
 // Mercado Libre: solo el catálogo funciona con token de app; la búsqueda de publicaciones da 403.
+import { comparador } from './coincide.js';
 import { json, normalizar } from './util.js';
 
 const ML = 'https://api.mercadolibre.com';
 const CACHE_SEGUNDOS = 24 * 60 * 60;
 const CODIGO_SEGUNDOS = 30 * 24 * 60 * 60;
-const VERSION = 'v4';
+const VERSION = 'v5';
 
 // El catálogo mezcla accesorios con el producto; se quitan salvo que se hayan buscado.
 const ACCESORIOS = ['funda', 'fundas', 'cargador', 'soporte', 'cable', 'estuche', 'mica', 'protector', 'skin', 'case', 'adaptador', 'repuesto', 'refaccion', 'calcomania', 'sticker', 'correa', 'lector', 'organizador', 'revista'];
@@ -101,8 +102,11 @@ export async function catalogo(env, url) {
   const detalles = (await Promise.all(candidatos.map((p) => ml(env, `/products/${p.id}`)))).filter(Boolean);
   // `completo`: el nombre trae todas las palabras buscadas (o vino por código). Solo así la app
   // confía en su marca y año.
-  const productos = detalles.map((d) => ({ ...aProducto(d), completo: Boolean(codigo) || puntaje(d.name) === palabras.length }));
-  const precios = productos[0] ? await preciosDelCatalogo(env, productos[0]) : null;
+  const comparar = comparador(q);
+  const productos = detalles
+    .map((d) => ({ ...aProducto(d), completo: Boolean(codigo) || (puntaje(d.name) === palabras.length && !comparar(d.name)) }))
+    .sort((a, b) => b.completo - a.completo);
+  const precios = productos[0]?.completo ? await preciosDelCatalogo(env, productos[0]) : null;
 
   // Categoría en palabras ("consolas de videojuegos"), para sugerirla al registrar la compra.
   const categoria = dominio?.nombre ? normalizar(dominio.nombre) : null;
