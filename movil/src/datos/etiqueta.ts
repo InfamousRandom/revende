@@ -42,6 +42,19 @@ export function modelosEnEtiqueta(lineas: string[]): string[] {
   return [...new Set([...junto, ...demas].map((t) => t.toUpperCase()))].slice(0, 3);
 }
 
+const palabra = (t: string) => t.toLowerCase().normalize('NFD').replace(/[^a-z0-9 ]/g, '').trim().split(' ')[0];
+
+/**
+ * ¿El producto del catálogo es de la marca que se ve? Un número solo no basta: "M110" también es una
+ * bomba de aceite. La marca debe ser la que reconoció la IA o estar escrita en la etiqueta.
+ */
+export function mismaMarca(delCatalogo: string | null, deLaIa: string | null, lineas: string[]): boolean {
+  const marca = palabra(delCatalogo ?? '');
+  if (marca.length < 2) return false;
+  if (deLaIa) return palabra(deLaIa) === marca;
+  return sinPrivados(lineas).some((l) => l.split(/\s+/).some((t) => palabra(t) === marca));
+}
+
 const clave = (t: string) => t.toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 /** La opción cuyo número de modelo aparece tal cual en la etiqueta; null si ninguna o si hay duda. */

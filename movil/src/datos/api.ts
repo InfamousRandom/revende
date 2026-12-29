@@ -42,8 +42,8 @@ export async function llamar<T>(ruta: string, opciones: RequestInit = {}, codigo
  * Bytes de una foto local para mandarla tal cual. En Android un Blob de `fetch(uri)` sale sin tipo y
  * el Worker la rechaza ("Manda una foto"); por eso se leen los bytes del archivo.
  */
-async function bytesDeFoto(uri: string): Promise<BodyInit> {
-  if (Platform.OS === 'web') return (await fetch(uri)).blob();
+async function bytesDeFoto(uri: string): Promise<ArrayBuffer> {
+  if (Platform.OS === 'web') return (await fetch(uri)).arrayBuffer();
   return new File(uri).arrayBuffer();
 }
 
@@ -232,12 +232,20 @@ export type ReconocimientoApi = {
   uso: { gemini: number; respaldo: number } | null;
 };
 
-/** IA gratuita: aparatos que se ven en la foto. No gasta SerpApi. */
-export async function reconocerFoto(uri: string) {
-  return llamar<ReconocimientoApi>('/api/reconocer', {
+/** IA gratuita: aparatos que se ven en la foto. Varias fotos del mismo artículo van en una sola consulta. */
+export async function reconocerFotos(uris: string[]) {
+  const fotos = await Promise.all(uris.map(async (u) => new Uint8Array(await bytesDeFoto(u))));
+  const todas = new Uint8Array(fotos.reduce((n, f) => n + f.length, 0));
+  let desde = 0;
+  for (const f of fotos) {
+    todas.set(f, desde);
+    desde += f.length;
+  }
+  const tamanos = fotos.length > 1 ? `?tamanos=${fotos.map((f) => f.length).join(',')}` : '';
+  return llamar<ReconocimientoApi>(`/api/reconocer${tamanos}`, {
     method: 'POST',
     headers: { 'Content-Type': 'image/jpeg' },
-    body: await bytesDeFoto(uri),
+    body: todas.buffer,
   });
 }
 

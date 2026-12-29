@@ -278,7 +278,7 @@ identifica; Muse solo publica con lo que Revende le da.
       con URL. Su soporte de MCP no está en la documentación de Meta (solo fuentes de terceros).
 - [ ] **(Pablo)** CSV de ejemplo exportado de Muse.
 
-### Fase 1: identificar una foto, aproximado o verificado (programada el 2026-12-28, sin publicar)
+### Fase 1: identificar una foto, aproximado o verificado (en producción desde el 2026-12-28)
 
 - [x] `POST /api/reconocer` (`worker/reconocer.js`): Gemini 3.1 Flash-Lite, y Gemma 4 si Gemini falla o llega a su
       límite. Los proveedores se cambian en `PROVEEDORES`. Memoria por foto (7 días), contador diario en D1
@@ -294,4 +294,8 @@ identifica; Muse solo publica con lo que Revende le da.
       algo entre configuraciones (la 7 salió R7000 en una prueba y R6400 en otra).
 - [ ] **(Pablo)** Probar en el celular lo que no se puede probar en la computadora: cámara, lectura de etiqueta y
       de código de barras, y el aviso de contraseña.
-- [ ] Publicar: primero push (Worker y migración 0005), luego `npm run actualizar`. No necesita APK nuevo.
+- [x] Publicada: Worker y migración 0005, y actualización del canal `apk` (misma versión nativa, sin APK nuevo).
+- [ ] Corrección tras la primera prueba de Pablo (2026-12-28): la app mandaba a la IA solo la
+      primera foto. Ahora manda todas las del artículo (hasta 5) en una sola consulta (`?tamanos=`). Medido con 10 mouse
+      Logitech de anuncios de eBay: nombre principal correcto en 3 de 10 con una foto y en 8 de 10 con todas.
+      La etiqueta solo verifica si la marca del catálogo coincide ("M110" también es una bomba de aceite).

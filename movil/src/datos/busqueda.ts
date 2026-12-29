@@ -11,7 +11,7 @@ import { useEffect, useState } from 'react';
 import * as api from './api';
 import { RESULTADO_EJEMPLO } from './ejemplo';
 import { codigoEnFoto, leerEtiqueta, reducirFoto } from './escaneo';
-import { modelosEnEtiqueta, opcionEnEtiqueta, traeContrasena } from './etiqueta';
+import { mismaMarca, modelosEnEtiqueta, opcionEnEtiqueta, traeContrasena } from './etiqueta';
 import type { VerificadoPor } from './tipos';
 
 export type Entrada =
@@ -116,14 +116,15 @@ export function useBusqueda(entrada: Entrada, deEjemplo: boolean): Estado {
   return estado;
 }
 
-// Respuestas de la IA de esta sesión, por foto original. Al elegir otro aparato de la misma foto o
-// agregar la etiqueta se usa la misma respuesta: no gasta otra consulta ni cambia la lista.
-const reconocidas = new Map<string, Awaited<ReturnType<typeof api.reconocerFoto>>>();
+// Respuestas de la IA de esta sesión, por fotos originales. Al elegir otro aparato de la misma foto se
+// usa la misma respuesta: no gasta otra consulta ni cambia la lista. Con una foto más se pregunta de nuevo.
+const reconocidas = new Map<string, Awaited<ReturnType<typeof api.reconocerFotos>>>();
 
-async function reconocerUnaVez(original: string, reducida: string) {
+async function reconocerUnaVez(originales: string[], reducidas: string[]) {
+  const original = originales.join('|');
   const antes = reconocidas.get(original);
   if (antes) return antes;
-  const r = await api.reconocerFoto(reducida);
+  const r = await api.reconocerFotos(reducidas);
   if (r.ok) {
     if (reconocidas.size >= 20) reconocidas.delete(reconocidas.keys().next().value!);
     reconocidas.set(original, r);
@@ -165,7 +166,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     avanzar(1);
   } else {
     // Todas las fotos del artículo (máximo 5), reducidas.
-    const fotos = await Promise.all([entrada.uri, ...(entrada.extra ?? [])].slice(0, 5).map(reducirFoto));
+    const fotos = await Promise.all([entrada.uri, ...(entrada.extra ?? [])].slice(0, 5).map((f) => reducirFoto(f)));
     foto = fotos[0];
     avanzar(1);
     verificado = null;
@@ -182,45 +183,51 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
       }
     }
     if (!nombre) {
-      const lineas = await Promise.all(fotos.map(leerEtiqueta));
+      const originales = [entrada.uri, ...(entrada.extra ?? [])].slice(0, 5);
+      // La letra de las etiquetas es muy chica: se lee en una copia más grande, que no sale del teléfono.
+      const lineas = await Promise.all(originales.map(async (f) => leerEtiqueta(await reducirFoto(f, 2048))));
       const texto = objeto === 0 ? lineas.flat() : [];
       const modelos = modelosEnEtiqueta(texto);
       avanzar(2);
-      // 2) Modelo escrito en la etiqueta y reconocido por completo en el catálogo.
-      for (const modelo of modelos) {
-        const c = await api.buscarCatalogo(modelo);
-        if (c.ok && c.datos.productos[0]?.completo) {
+      // 2) La IA ve todas las fotos juntas. Una con una contraseña a la vista no se manda a ningún servicio.
+      //    Si se eligió otro aparato de la primera foto, las demás no son de él.
+      const seguras = fotos.map((uri, i) => ({ uri, original: originales[i], i })).filter(({ i }) => !traeContrasena(lineas[i]) && (objeto === 0 || i === 0));
+      const rIa = seguras.length ? await reconocerUnaVez(seguras.map((f) => f.original), seguras.map((f) => f.uri)) : null;
+      if (rIa && !rIa.ok && rIa.status === 0) throw new SinConexion();
+      const objetos = rIa?.ok ? rIa.datos.objetos : [];
+      const visto = objetos[objeto] ?? objetos[0];
+      marca = visto?.marca ?? null;
+      // 3) Se verifica si la etiqueta trae el número de una de las opciones, o si el catálogo tiene ese
+      //    modelo completo y de la misma marca.
+      const enEtiqueta = visto ? opcionEnEtiqueta(texto, [...(visto.familia ? [] : [visto.nombre]), ...visto.opciones]) : null;
+      if (enEtiqueta) nombre = enEtiqueta;
+      for (const modelo of nombre ? [] : modelos) {
+        const c = await api.buscarCatalogo(marca ? `${marca} ${modelo}` : modelo);
+        const p = c.ok ? c.datos.productos[0] : undefined;
+        if (c.ok && p?.completo && mismaMarca(p.marca, marca, texto)) {
           catalogo = c.datos;
-          nombre = c.datos.productos[0].nombre;
-          origen = verificado = 'etiqueta';
+          nombre = p.nombre;
           break;
         }
       }
-      // 3) Lo que parece ser. Una foto con una contraseña a la vista no se manda a ningún servicio.
-      if (!nombre) {
-        const cual = fotos.findIndex((_, i) => !traeContrasena(lineas[i]));
-        const segura = fotos[cual];
-        if (!segura) throw new Error('En la foto se alcanza a leer una contraseña, como la del WiFi. No la mandamos. Toma otra foto sin esa etiqueta.');
-        const rIa = await reconocerUnaVez([entrada.uri, ...(entrada.extra ?? [])][cual], segura);
-        if (!rIa.ok && rIa.status === 0) throw new SinConexion();
-        const visto = rIa.ok ? (rIa.datos.objetos[objeto] ?? rIa.datos.objetos[0]) : undefined;
-        if (rIa.ok && visto) {
-          const enEtiqueta = opcionEnEtiqueta(texto, [...(visto.familia ? [] : [visto.nombre]), ...visto.opciones]);
-          nombre = enEtiqueta ?? visto.nombre;
-          marca = visto.marca;
-          origen = enEtiqueta ? 'etiqueta' : 'ia';
-          verificado = enEtiqueta ? 'etiqueta' : null;
-          familia = !enEtiqueta && visto.familia;
-          opciones = opcionesDe(visto, enEtiqueta ? null : modelos[0]);
-          otrosObjetos = rIa.datos.objetos.map((o, i) => ({ nombre: o.nombre, objeto: i })).filter((o) => o.objeto !== rIa.datos.objetos.indexOf(visto));
-          if (rIa.datos.proveedor === 'respaldo') avisos.push('Gemini no estuvo disponible y se usó la IA de respaldo, que se equivoca más. Revisa bien el modelo.');
-        } else {
-          const identificado = exigir(await api.identificarFoto(segura));
-          nombre = identificado.sugerido;
-          opciones = identificado.candidatos.map((c) => ({ nombre: c, nota: null }));
-          lens = identificado.precios;
-          origen = 'lens';
+      if (nombre) origen = verificado = 'etiqueta';
+      if (visto) {
+        if (!nombre) {
+          nombre = visto.nombre;
+          origen = 'ia';
+          familia = visto.familia;
         }
+        opciones = opcionesDe(visto, verificado ? null : modelos[0]);
+        otrosObjetos = objetos.map((o, i) => ({ nombre: o.nombre, objeto: i })).filter((o) => o.objeto !== objetos.indexOf(visto));
+        if (rIa?.ok && rIa.datos.proveedor === 'respaldo' && !verificado) avisos.push('Gemini no estuvo disponible y se usó la IA de respaldo, que se equivoca más. Revisa bien el modelo.');
+      } else if (!nombre) {
+        // 4) La IA no pudo: Google Lens.
+        if (!seguras.length) throw new Error('En la foto se alcanza a leer una contraseña, como la del WiFi. No la mandamos. Toma otra foto sin esa etiqueta.');
+        const identificado = exigir(await api.identificarFoto(seguras[0].uri));
+        nombre = identificado.sugerido;
+        opciones = identificado.candidatos.map((c) => ({ nombre: c, nota: null }));
+        lens = identificado.precios;
+        origen = 'lens';
       }
       if (lineas.some(traeContrasena)) avisos.push('En una foto se alcanza a leer una contraseña, como la del WiFi. Tápala antes de publicarla.');
     }

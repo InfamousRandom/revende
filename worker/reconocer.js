@@ -5,15 +5,23 @@ import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './uti
 
 const MODELO_GEMINI = 'gemini-3.1-flash-lite';
 const MODELO_RESPALDO = '@cf/google/gemma-4-26b-a4b-it';
-const MAX_BYTES = 1.5 * 1024 * 1024; // la app la manda reducida (~150-300 KB)
+const MAX_BYTES = 1.5 * 1024 * 1024; // por foto; la app las manda reducidas (~150-300 KB)
+const MAX_FOTOS = 5;
 const TIPOS = ['image/jpeg', 'image/png', 'image/webp'];
-const VERSION = 'reconocer2'; // cambia si cambia la pregunta o la forma de la respuesta
+const VERSION = 'reconocer4'; // cambia si cambia la pregunta o la forma de la respuesta
 const DIA = 24 * 60 * 60;
 // Workers AI regala 10,000 neuronas al día. La app se detiene antes, para que nunca haya cobro.
 const TOPE_NEURONAS = 9000;
+const NEURONAS_DE_MAS = 45; // por foto, si no se sabe cuántas gastó
 const PAUSA_GEMINI = 'gemini-pausa';
 
 const PREGUNTA = `Identifica los aparatos electronicos de la foto. Para cada uno responde marca, modelo, candidatos, confianza (0 a 1) y recuadro [ymin,xmin,ymax,xmax] de 0 a 1000. Si la apariencia no permite distinguir la version exacta, pon en modelo la familia general y en candidatos los modelos posibles; si estas seguro, deja candidatos vacio. No adivines. Si no hay aparatos, responde la lista vacia. Responde SOLO JSON: {"objetos":[{"marca":"","modelo":"","candidatos":[],"confianza":0,"recuadro":[0,0,0,0]}]}`;
+
+// Varias fotos del mismo artículo: juntas aciertan mucho más que la primera sola (el modelo suele venir
+// abajo o atrás). `leido` hace que la IA busque el texto antes de guiarse por la forma; no se guarda.
+const PREGUNTA_VARIAS = (n) => `Las ${n} fotos son del MISMO articulo electronico, visto por distintos lados. Identifica solo ese articulo (el que se repite), no lo que haya alrededor. Lee todo el texto impreso en el, sobre todo la etiqueta: el modelo comercial, el numero de modelo (M/N, Model) y el numero de parte (P/N) mandan sobre la apariencia. Ojo: algunos numeros de modelo los comparten varios productos.
+Responde marca, modelo (nombre comercial), candidatos, confianza (0 a 1) y leido (el numero de modelo tal como se lee en las fotos; vacio si no se lee). Si ni la etiqueta ni la apariencia distinguen la version exacta, pon en modelo la familia general y en candidatos los modelos posibles; si estas seguro, deja candidatos vacio. No adivines ni inventes texto que no se lee. Responde SOLO JSON, sin explicaciones: {"objetos":[{"leido":"","marca":"","modelo":"","candidatos":[],"confianza":0}]}`;
+const preguntaPara = (fotos) => (fotos.length > 1 ? PREGUNTA_VARIAS(fotos.length) : PREGUNTA);
 
 const TEXTO = { type: 'STRING' };
 const ESQUEMA = {
@@ -37,7 +45,15 @@ const ESQUEMA = {
   },
 };
 
-// ---------- Proveedores: reciben la foto en base64 y regresan { texto, neuronas? } o lanzan un error ----------
+const ESQUEMA_VARIAS = structuredClone(ESQUEMA);
+{
+  const articulo = ESQUEMA_VARIAS.properties.objetos.items;
+  delete articulo.properties.recuadro; // es un solo artículo: no hace falta ubicarlo
+  articulo.properties = { leido: TEXTO, ...articulo.properties };
+  articulo.required = Object.keys(articulo.properties);
+}
+
+// ---------- Proveedores: reciben las fotos en base64 y regresan { texto, neuronas? } o lanzan un error ----------
 
 const fechaEn = (zona) => new Intl.DateTimeFormat('en-CA', { timeZone: zona }).format(new Date());
 
@@ -47,15 +63,15 @@ const gemini = {
   async disponible(env) {
     return Boolean(env.GEMINI_API_KEY) && !(await env.CACHE?.get(PAUSA_GEMINI));
   },
-  async preguntar(env, base64, tipo) {
+  async preguntar(env, fotos, tipo) {
     const pedir = () =>
       fetch(`https://generativelanguage.googleapis.com/v1beta/models/${env.IA_MODELO_GEMINI || MODELO_GEMINI}:generateContent`, {
         method: 'POST',
         signal: AbortSignal.timeout(12_000),
         headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
         body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ inlineData: { mimeType: tipo, data: base64 } }, { text: PREGUNTA }] }],
-          generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: ESQUEMA },
+          contents: [{ role: 'user', parts: [...fotos.map((data) => ({ inlineData: { mimeType: tipo, data } })), { text: preguntaPara(fotos) }] }],
+          generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: fotos.length > 1 ? ESQUEMA_VARIAS : ESQUEMA },
         }),
       });
     let r = await pedir();
@@ -82,14 +98,14 @@ const workersAi = {
     const fila = await env.DB.prepare('SELECT neuronas FROM uso_ia WHERE fecha = ? AND proveedor = ?').bind(this.hoy(), this.id).first();
     return (fila?.neuronas ?? 0) < TOPE_NEURONAS;
   },
-  async preguntar(env, base64, tipo) {
-    const r = await env.AI.run(MODELO_RESPALDO, {
+  async preguntar(env, fotos, tipo) {
+    const consulta = env.AI.run(MODELO_RESPALDO, {
       messages: [
         {
           role: 'user',
           content: [
-            { type: 'text', text: PREGUNTA },
-            { type: 'image_url', image_url: { url: `data:${tipo};base64,${base64}` } },
+            { type: 'text', text: preguntaPara(fotos) },
+            ...fotos.map((f) => ({ type: 'image_url', image_url: { url: `data:${tipo};base64,${f}` } })),
           ],
         },
       ],
@@ -97,8 +113,11 @@ const workersAi = {
       max_tokens: 1200,
       chat_template_kwargs: { enable_thinking: false },
     });
+    let reloj;
+    const limite = new Promise((_, no) => (reloj = setTimeout(() => no(new Error('El respaldo tardó demasiado')), 20_000)));
+    const r = await Promise.race([consulta, limite]).finally(() => clearTimeout(reloj));
     // Si no reporta su consumo se cuenta de más (lo normal son 4 a 11), para no pasarse.
-    return { texto: r?.response ?? r?.choices?.[0]?.message?.content ?? '', neuronas: r?.usage?.neurons ?? 45 };
+    return { texto: r?.response ?? r?.choices?.[0]?.message?.content ?? '', neuronas: r?.usage?.neurons ?? NEURONAS_DE_MAS * fotos.length };
   },
 };
 
@@ -127,7 +146,8 @@ export function nombreCompleto(marca, modelo) {
 
 /** Valida lo que contestó la IA; lo que no cumple se descarta. null si no se pudo leer. */
 export function leerObjetos(texto) {
-  const t = String(texto).replace(/```json|```/g, '').trim();
+  // El respaldo a veces agrega explicaciones o repite la respuesta: vale el primer bloque.
+  const t = (/```(?:json)?\s*([\s\S]+?)```/.exec(String(texto))?.[1] ?? String(texto)).replace(/```json|```/g, '').trim();
   let datos;
   try {
     datos = JSON.parse(t);
@@ -204,7 +224,20 @@ async function soloDispositivo(request, env) {
   return verificarAcceso(request, env);
 }
 
-/** POST /api/reconocer (foto) → { objetos, proveedor, cache, uso } */
+/** Corta el cuerpo en fotos según `?tamanos=` (bytes de cada una). null si no cuadra. */
+export function separarFotos(bytes, tamanos) {
+  if (!tamanos) return [bytes];
+  const partes = tamanos.split(',').map(Number);
+  if (partes.length > MAX_FOTOS || partes.some((n) => !Number.isInteger(n) || n <= 0)) return null;
+  if (partes.reduce((a, b) => a + b, 0) !== bytes.length) return null;
+  let desde = 0;
+  return partes.map((n) => bytes.subarray(desde, (desde += n)));
+}
+
+/**
+ * POST /api/reconocer → { objetos, proveedor, cache, uso }. El cuerpo es una foto, o varias del mismo
+ * artículo pegadas una tras otra con `?tamanos=12345,23456`. Siempre es una sola consulta a la IA.
+ */
 export async function reconocer(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
   const sinPermiso = await soloDispositivo(request, env);
@@ -214,20 +247,23 @@ export async function reconocer(request, env) {
   if (!TIPOS.includes(tipo)) return json({ ok: false, error: 'Manda una foto (JPG, PNG o WebP)' }, 415);
   const bytes = new Uint8Array(await request.arrayBuffer());
   if (!bytes.length) return json({ ok: false, error: 'La foto llegó vacía. Intenta de nuevo.' }, 400);
-  if (bytes.length > MAX_BYTES) return json({ ok: false, error: 'La foto es demasiado grande' }, 413);
+  const tamanos = new URL(request.url).searchParams.get('tamanos') || '';
+  const fotos = separarFotos(bytes, tamanos);
+  if (!fotos) return json({ ok: false, error: 'Las fotos llegaron incompletas. Intenta de nuevo.' }, 400);
+  if (fotos.some((f) => f.length > MAX_BYTES)) return json({ ok: false, error: 'La foto es demasiado grande' }, 413);
 
   const responder = async ({ objetos, proveedor }, cache) =>
     json({ ok: true, objetos: await conCorrecciones(env, objetos), proveedor, cache, uso: await usoDeHoy(env) });
 
-  const clave = `${VERSION}:${await huella(bytes)}`;
+  const clave = `${VERSION}:${fotos.length > 1 ? `${tamanos}:` : ''}${await huella(bytes)}`;
   const guardado = await env.CACHE?.get(clave, 'json');
   if (guardado) return responder(guardado, true);
 
-  const base64 = aBase64(bytes);
+  const enBase64 = fotos.map(aBase64);
   for (const p of PROVEEDORES) {
     if (!(await p.disponible(env))) continue;
     try {
-      const { texto, neuronas } = await p.preguntar(env, base64, tipo);
+      const { texto, neuronas } = await p.preguntar(env, enBase64, tipo);
       const objetos = leerObjetos(texto);
       await contar(env, p, { fallo: !objetos, neuronas });
       if (!objetos) continue;
@@ -237,7 +273,7 @@ export async function reconocer(request, env) {
       return responder(resultado, false);
     } catch (e) {
       console.error('reconocer', p.id, String(e).slice(0, 200));
-      await contar(env, p, { fallo: true });
+      await contar(env, p, { fallo: true, neuronas: p === workersAi ? NEURONAS_DE_MAS * fotos.length : 0 });
     }
   }
   return json({ ok: false, error: 'La IA gratuita no está disponible en este momento.' }, 503);

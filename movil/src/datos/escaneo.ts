@@ -4,8 +4,8 @@ import { scanFromURLAsync } from 'expo-camera';
 import { extractTextFromImage, isSupported } from 'expo-text-extractor';
 
 /** Foto reducida a 1024 px de ancho en JPEG (Lens acepta hasta 1.5 MB; queda en ~150-300 KB). */
-export async function reducirFoto(uri: string): Promise<string> {
-  const imagen = await ImageManipulator.manipulate(uri).resize({ width: 1024 }).renderAsync();
+export async function reducirFoto(uri: string, ancho = 1024): Promise<string> {
+  const imagen = await ImageManipulator.manipulate(uri).resize({ width: ancho }).renderAsync();
   const resultado = await imagen.saveAsync({ compress: 0.7, format: SaveFormat.JPEG });
   return resultado.uri;
 }
