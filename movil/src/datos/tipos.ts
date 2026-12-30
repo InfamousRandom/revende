@@ -15,6 +15,9 @@ export type Articulo = {
   /** Texto libre, guardado en minúsculas y sin acentos (ej. "consolas"). */
   categoria: string | null;
   condicion: Condicion | null;
+  /** null = no se sabe. */
+  traeCargador?: boolean | null;
+  traeCaja?: boolean | null;
   /** Puede faltar en ventas importadas sin compra registrada. */
   precioCompra: number | null;
   fechaCompra: string | null;
@@ -79,6 +82,12 @@ export const NOMBRE_CONDICION: Record<Condicion, string> = {
   con_detalles: 'Con detalles',
 };
 
+/** "Trae cargador y caja"; null si no se sabe o no trae nada. */
+export function loQueTrae(a: Pick<Articulo, 'traeCargador' | 'traeCaja'>): string | null {
+  const trae = [a.traeCargador ? 'cargador' : null, a.traeCaja ? 'caja' : null].filter(Boolean);
+  return trae.length ? `Trae ${trae.join(' y ')}` : null;
+}
+
 export const NOMBRE_VERIFICADO: Record<VerificadoPor, string> = {
   codigo: 'Por el código de barras',
   etiqueta: 'Leído en la etiqueta',
@@ -112,6 +121,9 @@ export type OperacionApi = {
   marca: string | null;
   categoria: string | null;
   condicion: Condicion | null;
+  /** 1, 0 o null (no se sabe). */
+  trae_cargador: number | null;
+  trae_caja: number | null;
   precio_compra: number | null;
   fecha_compra: string | null;
   lugar_compra: string | null;
@@ -126,6 +138,8 @@ export type OperacionApi = {
   portada_id: number | null;
 };
 
+const siONo = (v: number | null | undefined) => (v == null ? null : v === 1);
+
 export function articuloDeApi(o: OperacionApi): Articulo {
   return {
     id: o.id,
@@ -134,6 +148,8 @@ export function articuloDeApi(o: OperacionApi): Articulo {
     marca: o.marca,
     categoria: o.categoria,
     condicion: o.condicion,
+    traeCargador: siONo(o.trae_cargador),
+    traeCaja: siONo(o.trae_caja),
     precioCompra: o.precio_compra,
     fechaCompra: o.fecha_compra,
     lugarCompra: o.lugar_compra,

@@ -25,7 +25,7 @@ reemplace (Fase V9).
 | Precio de usado | Tu historial de ventas, capturas manuales de Marketplace, usados de Google Shopping y precios de Lens. Es el número que decide la compra; el precio nuevo es el techo. |
 | Año de lanzamiento | Del catálogo de Mercado Libre (`RELEASE_YEAR`); si no viene, Wikidata. Se muestra discreto junto a la marca. |
 | Calculadora | Precio máximo = precio de venta − ganancia buscada. Sin gastos. |
-| Cartas | Solo Pokémon. |
+| Cartas | Pokémon y, desde el 2026-12-30, tarjetas deportivas (pedido de Pablo). |
 | Inventario | Estados: En inventario, Publicado, Vendido, Descartado. |
 | Fuera | Marketplace propio, Racks, Chat, publicar en marketplaces (incluido eBay), retiro automático, peso y medidas, IA de moda. |
 | Ocultas | Autenticidad e Insight con IA: se construyen, pero no aparecen hasta activar un interruptor en el código. |
@@ -132,6 +132,8 @@ Terminado cuando: registrar una compra con foto toma menos de 30 segundos y el h
 - [x] Modo CARTAS en la cámara: lee nombre y número de la carta en el teléfono.
 - [x] `GET /api/cartas` (Pokémon TCG API): precio de mercado de TCGplayer en USD por variante.
 - [x] Pesos con tipo de cambio del día (BCE vía Frankfurter), siempre con fecha y fuente.
+- [x] La Pokémon TCG API dejó de servir (2026-12-30: 502 en 5 de 5 consultas, y sus precios eran del 15 de octubre). Se
+      cambió por TCGCSV y TCGdex: ver "Tarjetas: precios y sin conexión" al final.
 
 ## Fase V7: estadísticas
 
@@ -295,14 +297,117 @@ identifica; Muse solo publica con lo que Revende le da.
 - [ ] **(Pablo)** Probar en el celular lo que no se puede probar en la computadora: cámara, lectura de etiqueta y
       de código de barras, y el aviso de contraseña.
 - [x] Publicada: Worker y migración 0005, y actualización del canal `apk` (misma versión nativa, sin APK nuevo).
-- [ ] Corrección tras la primera prueba de Pablo (2026-12-28): la app mandaba a la IA solo la
+- [x] Corrección tras la primera prueba de Pablo (publicada el 2026-12-28): la app mandaba a la IA solo la
       primera foto. Ahora manda todas las del artículo (hasta 5) en una sola consulta (`?tamanos=`). Medido con 10 mouse
       Logitech de anuncios de eBay: nombre principal correcto en 3 de 10 con una foto y en 8 de 10 con todas.
       La etiqueta solo verifica si la marca del catálogo coincide ("M110" también es una bomba de aceite).
-- [ ] Segunda corrección (2026-12-29). A Pablo le salió "Logitech Cordless Mouse", que es una
+- [x] Segunda corrección (publicada el 2026-12-29). A Pablo le salió "Logitech Cordless Mouse", que es una
       descripción, y con eso las referencias mezclaban cualquier mouse ($2,194 típico):
       - Una descripción ya no cuenta como modelo. Se usa el número de la etiqueta (M/N) y se busca en los títulos de eBay con
         qué nombres se vende (M-U0026 → B100, M100, M90). Sin modelo o con solo la familia no se buscan precios.
       - `worker/coincide.js`: Google, eBay y Mercado Libre solo cuentan anuncios cuyo título dice el modelo; otro modelo, otra
         versión, refacciones, lotes y libros se marcan y quedan detrás de un botón. Usados y eBay: mínimo 3 para dar precio típico.
       - Segundo Gemini gratis (`gemini-3.5-flash-lite`) si el primero falla o tarda más de 5 s; Gemma queda al final.
+
+### Tarjetas: precios y sin conexión (pedido del 2026-12-30)
+
+Pablo pidió ver el precio de tarjetas deportivas y Pokémon, también sin conexión, y eligió empezar por las deportivas.
+
+**Deportivas (publicadas el 2026-12-30; en la app, desde el APK 6)**
+
+- [x] `POST /api/deportivas`: la IA gratuita lee frente y reverso (jugador, año, colección, número, calificación).
+      `GET /api/deportivas`: anuncios de eBay, 1 h en memoria. Código en `worker/deportivas.js`.
+- [x] App: modo DEPORTIVAS en la cámara y botón en Buscar (`movil/src/app/deportivas.tsx`). También se pueden escribir los datos.
+- [x] El precio es lo que **piden** en eBay, no ventas: no hay fuente gratuita de ventas. Se separa por versión (color o
+      acabado) y calificación, con mínimo 3 anuncios. Lo que es de otra tarjeta se marca y no cuenta.
+- [x] Sin reverso y sin calificación no se buscan precios: con solo el frente, el año o el número fallaron en cerca de la mitad.
+- [x] Sin conexión: cada tarjeta buscada se guarda en el celular (hasta 200) con la fecha del precio. Una nunca buscada no
+      tiene precio sin internet.
+- [x] Medido con 16 tarjetas de anuncios de eBay, frente y reverso: jugador y número bien en las 16 y colección en unas 15. En la
+      repetición final 15 dieron resultado y 1 dio error por saturación. La versión falla seguido: la elige Pablo de una lista.
+- [x] Con Gemini caído responde Gemma: bien de una en una (7 a 11 s); con varias a la vez algunas no alcanzan a responder.
+- [ ] **(Pablo)** Probar en el celular: cámara con tarjetas reales, y ver una guardada en modo avión.
+
+**Pokémon (publicado el 2026-12-30; en la app, desde el APK 6)**
+
+- [x] Guía con todas las cartas en inglés (28,256; 27,843 con precio) y el precio de mercado de TCGplayer del día. El Worker la arma
+      una vez al día con TCGCSV (gratis, sin llave) y la guarda en KV: `worker/guia-pokemon.js`, `GET /api/cartas/guia`. Por la red
+      pesa unos 0.6 MB. Si nadie abre la pantalla en 14 días, deja de actualizarse sola.
+- [x] Sin conexión: la app guarda la guía (`movil/src/datos/guia-pokemon.ts`), la actualiza al abrir la pantalla si tiene más de un
+      día y siempre dice de qué fecha es. Las imágenes de las cartas sí necesitan internet.
+- [x] Foto: primero lee el celular, sin internet; si no queda claro y hay señal, la lee la IA gratuita (`POST /api/cartas/foto`).
+      Medido con 42 imágenes de cartas (no fotos de celular), y con el lector de Windows en lugar del lector del celular: el lector
+      solo dejó clara la carta en 15, sin equivocarse; con la IA, la carta correcta salió en la lista en 40 de 42.
+- [x] Mientras no hay guía en el celular, `/api/cartas` busca en TCGdex (gratis, sin llave).
+- [x] Aviso "No te fíes" cuando lo más barato en venta cuesta más de 1.5 veces el precio de mercado: son ventas viejas o muy pocas
+      (Charizard 1a edición: mercado 500 USD, en venta desde 100,000). Pasa en 1,131 de 41,811 precios.
+- [x] Límites: solo cartas en inglés y sin calificar. El precio cambia una vez al día, no es en tiempo real.
+- [ ] **(Pablo)** Probar en el celular: cámara con cartas reales, y buscar una en modo avión.
+- [ ] Al publicar: abrir `/api/cartas/guia` una vez para que arme la primera guía (en local tardó cerca de 1 minuto).
+
+**En vivo** (precio encima mientras se mueve la cámara): Fase 3, desde el APK 6.
+
+### Fase 2: precio medio de usados, estado del artículo, códigos y pantalla de estado (2026-12-30)
+
+Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el APK 6. Sin probar en un celular.
+
+- [x] **Precio medio de usados** (`worker/ebay.js`, `movil/src/components/precio-medio.tsx`): mediana de hasta 100 anuncios de eBay con
+      envío a México. No cuentan otro modelo, accesorios, refacciones, lotes, "para piezas" ni precios de menos de 0.35 o más de 2 veces la
+      mediana. Con menos de 3 dice "Sin datos". Muestra rango, cuántos anuncios, hace cuánto se consultó y el tipo de cambio de eBay.
+      Siempre dice que es lo que piden, no ventas, y que no incluye el envío. No entra a la calculadora.
+- [x] **6 horas y no 7 días para los anuncios.** La licencia de la API de eBay no deja mostrar anuncios de más de 6 h sin avisar qué tan
+      viejos son. Se renuevan cada 6 h (es gratis) y los "días de caché" de Pablo (7 por defecto, de 1 a 30) son para el precio medio: el
+      último guardado se usa, con aviso, solo si eBay no contesta. La licencia tampoco deja mezclarlos con otras fuentes ni entrenar IA.
+- [x] **Estado del artículo**: sellado, como nuevo, usado o con detalles, y si trae cargador o caja. Los porcentajes los pone Pablo en
+      Ajustes, se suman y vienen en 0. Se elige al ver el precio, pasa al registro y se cambia en la ficha ("Cambiar el estado").
+      Sin marcar cargador o caja queda "no se sabe", no "no trae".
+- [x] **Ajustes** (`/ajustes`, engrane en Inventario): porcentajes y días. Se guardan solos en D1, con copia en el celular; sin señal
+      quedan pendientes. La captura automática llegó con la Fase 3; la regla de precio y los avisos llegan con su fase.
+- [x] **Código de barras sin IA**: Mercado Libre y luego UPCitemdb dan el nombre; `busqueda` es la forma corta con la que sí hay precios
+      ("JBL Flip 6") y queda como nombre del artículo. En eBay se busca primero por código (solo UPC) y, si hay menos de 5, por nombre:
+      casi ningún vendedor pone el código (0 a 7 usados en casi todos los probados).
+- [x] **Pantalla de estado** (`/estado`): qué fuente, IA o tarea falló, cuándo y por qué; búsquedas de Google que quedan y cuándo se
+      renuevan; uso de la IA de respaldo. Inventario avisa si algo falló en las últimas 24 h o si se acaban las búsquedas.
+- [x] "Ver anuncio" visible en cada precio de eBay y de Google. Las sugerencias "¿No es?" solo traen los mismos números de modelo.
+- [x] Pruebas: 12 artículos con listas reales de eBay, 12 códigos reales (los 12 con nombre), eBay caído, servidor apagado y llaves malas.
+      Una búsqueda real de Google. Revisión en vista previa web, claro y oscuro.
+- [ ] **(Pablo)** Poner sus porcentajes en Ajustes y probar en el celular.
+- Límite: de algunos aparatos casi no hay usados en eBay (NETGEAR R7000P: ninguno); ahí saldrá "Sin datos". El precio "Vendí / Medio" encima de la
+  cámara es de la Fase 3 y "Precio Marketplace (Muse)", de la 7.
+
+### Fase 3: cámara en vivo con varios objetos (2026-12-30)
+
+Publicada el 2026-12-30: servidor en producción y app en el APK 6. Probada en la vista previa web con una cámara simulada; **sin probar en
+un celular**. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que las actualizaciones nuevas ya no llegan al APK 5.
+
+- [x] **Pantalla en vivo** (`/en-vivo`, modo "En vivo" de la cámara): recuadro y nombre de cada aparato, "Vendí $X" arriba a la izquierda
+      (última venta de ese modelo) y "Medio $Y" arriba a la derecha con rango y número de anuncios. Al tocar un objeto: detalle, fuentes,
+      corregir modelo, leer la etiqueta, registrar la compra. Con poco espacio los letreros van cortos ("$557 prov.").
+- [x] **Una foto por toma, no video.** La IA dice qué hay y dónde (`datos/toma.ts`); el celular sigue los objetos (`vivo/motor.ts`) y al
+      volver a una toma ya vista no manda otra foto. El precio sale de eBay: aquí nunca se usa SerpApi.
+- [x] **Captura automática** cuando la imagen está quieta y nítida; se apaga en la pantalla o en Ajustes. Se detiene sola sin señal, sin
+      cuota, tras 2 fotos sin aparatos o tras 15 seguidas.
+- [x] **Código de barras y etiqueta en el celular** (`vivo/lector.ts`, `verificarConEtiqueta`): dejan el modelo verificado. El artículo se
+      llama como dice la etiqueta y el nombre del catálogo queda como detalle. Una foto con una contraseña a la vista no se manda.
+- [x] **Total del lote**: suma de los precios medios de lo que se ve, y dice cuántos tienen precio y si es provisional.
+- [x] **Correcciones**: si la IA repite un nombre que Pablo ya corrigió, se usa el corregido (sigue "aproximado") en vivo, foto y lote.
+- [x] **Versiones sin mezclar** en precios y ventas (`worker/coincide.js`; la app compara igual en `datos/ventas.ts`): otra generación,
+      otra capacidad u otra variante ("SoundLink Color" y "Color II", "Echo Dot" y "Echo Dot 3ª generación") se marca y no cuenta. Las
+      versiones que más se anuncian se ofrecen para elegir. Las consolas se buscan en su categoría de eBay y los juegos no cuentan: el
+      medio de la Nintendo Switch pasó de $995 a $2,786 y el de la PlayStation 4 de $1,094 a $2,867. Las correas tampoco cuentan.
+- [x] Permiso de cámara negado para siempre: el botón abre los ajustes del celular.
+- [x] Si la cámara no abre o deja de responder, se reintenta sola y luego la pantalla dice por qué ("Detalle: …"): es lo que hay que
+      pedirle a Pablo si falla en su celular.
+- Pruebas: 4 aparatos con la IA real en una foto; 8 con IA simulada (recuadros a 5 px o menos); 360x640 y 375x812; claro y oscuro.
+- [x] Revisión antes del APK: Lote con correcciones, paquete de Android exportado, `npm run build` y `wrangler deploy --dry-run` bien.
+      Avisos de seguridad de npm: 30, los mismos que antes de la cámara; en la app solo entra `semver` y no recibe texto de afuera.
+      El proyecto de Android se arma con todas las piezas, sin permisos nuevos y con el mismo Android mínimo. La cámara nueva sube
+      CameraX de 1.6.0 a 1.7.0-rc02 también para `expo-camera`: sus 126 llamadas existen en esa versión. Falta compilarlo en la nube.
+- [x] `react-native-worklets` pasó de 0.13.0 a 0.13.3 (la que pide Expo): la anterior podía cerrar la app al abrir la cámara por segunda vez.
+- [ ] Aparte, después de probar el APK: actualizar Expo (quedan 24 paquetes con versión menor atrasada según `expo install --check`).
+- [x] Pablo autorizó publicar el servidor y compilar el APK (2026-12-30).
+- [ ] **(Pablo)** Instalar el APK 6 y probar la cámara en vivo en el celular.
+- Límites: el detector de MediaPipe solo conoce 80 clases y casi ninguna es de estos aparatos, y el de ML Kit sigue 5 objetos como máximo
+  y no dice qué son; por eso identifica la IA y el celular solo sigue. Si la cámara se mueve mucho o hay poca textura, los recuadros se
+  pierden. Un aparato cambiado por otro muy parecido puede no notarse. La primera identificación tarda unos segundos (lo instantáneo es
+  la Fase 5).

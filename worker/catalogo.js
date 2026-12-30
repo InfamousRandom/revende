@@ -1,13 +1,16 @@
 // Revende 2.0, Fase V3: catálogo de Mercado Libre (nombre oficial, marca, modelo, año y precios de
 // nuevo cuando hay) y código de barras → nombre (UPCitemdb). Ninguna de las dos gasta SerpApi.
 // Mercado Libre: solo el catálogo funciona con token de app; la búsqueda de publicaciones da 403.
-import { comparador } from './coincide.js';
+import { anotar, motivo } from './anotar.js';
+import { busquedaCorta, comparador, sinNumeroDeParte, traeNumero } from './coincide.js';
+import { consultar } from './ebay.js';
+import { nombreCompleto } from './reconocer.js';
 import { json, normalizar } from './util.js';
 
 const ML = 'https://api.mercadolibre.com';
 const CACHE_SEGUNDOS = 24 * 60 * 60;
 const CODIGO_SEGUNDOS = 30 * 24 * 60 * 60;
-const VERSION = 'v5';
+const VERSION = 'v8';
 
 // El catálogo mezcla accesorios con el producto; se quitan salvo que se hayan buscado.
 const ACCESORIOS = ['funda', 'fundas', 'cargador', 'soporte', 'cable', 'estuche', 'mica', 'protector', 'skin', 'case', 'adaptador', 'repuesto', 'refaccion', 'calcomania', 'sticker', 'correa', 'lector', 'organizador', 'revista'];
@@ -21,17 +24,24 @@ async function tokenMercadoLibre(env) {
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.ML_CLIENT_ID, client_secret: env.ML_CLIENT_SECRET }),
   });
   const t = await r.json().catch(() => ({}));
-  if (!t.access_token) throw new Error(`Mercado Libre no dio token (${r.status})`);
+  if (!t.access_token) throw new Error(`No aceptó la llave (${r.status})`);
   // Dura 6 h; se guarda un poco menos para no usarlo vencido.
   await env.CACHE?.put('ml-token', t.access_token, { expirationTtl: Math.max(300, (t.expires_in || 21600) - 600) });
   return t.access_token;
 }
 
 async function ml(env, ruta) {
-  const token = await tokenMercadoLibre(env);
-  const r = await fetch(`${ML}${ruta}`, { headers: { Authorization: `Bearer ${token}` } });
-  if (!r.ok) return null;
-  return r.json().catch(() => null);
+  try {
+    const token = await tokenMercadoLibre(env);
+    const r = await fetch(`${ML}${ruta}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(12_000) });
+    // 404: el producto no tiene ese dato (por ejemplo, publicaciones).
+    if (!r.ok && r.status !== 404) throw new Error(`Respondió con error (${r.status})`);
+    anotar(env, 'mercado-libre');
+    return r.ok ? await r.json() : null;
+  } catch (e) {
+    anotar(env, 'mercado-libre', e);
+    return null;
+  }
 }
 
 const atributo = (p, id) => (p?.attributes || []).find((a) => a.id === id)?.value_name || null;
@@ -115,7 +125,25 @@ export async function catalogo(env, url) {
   return json({ ...respuesta, cache: false });
 }
 
-// GET /api/codigo?c=EAN/UPC → nombre y marca. Primero el catálogo de Mercado Libre (productos de
+// Con qué buscar precios de lo que dice un catálogo ("Audífonos Inalámbricos Sony WH-1000XM4…" → "Sony WH-1000XM4"): la forma
+// corta con la que sí hay anuncios. eBay es gratis y lo que contesta queda guardado para la pantalla de precios.
+async function busquedaDe(env, nombre, marca, modelo) {
+  const corta = busquedaCorta(nombre, marca);
+  // "R7000P-100NAS" → "R7000P". Un modelo de puros números es el del catálogo, no el que escribe la gente.
+  const clave = /[a-z]/i.test(modelo ?? '') && /\d/.test(modelo) ? modelo.replace(/-\d{2,3}[A-Z]{2,4}$/, '') : null;
+  const conModelo = marca && clave ? nombreCompleto(marca, clave) : null;
+  // Primero la que distingue el modelo: "NETGEAR R7000P" y no "NETGEAR Nighthawk AC2300".
+  const opciones = (corta && traeNumero(corta) ? [corta, sinNumeroDeParte(corta), conModelo] : [conModelo, corta]).filter(Boolean);
+  let contesto = true;
+  for (const q of new Set(opciones)) {
+    const r = await consultar(env, q);
+    if (r?.rango) return { busqueda: q, segura: true };
+    contesto &&= Boolean(r);
+  }
+  return { busqueda: opciones[0] ?? nombre.slice(0, 120), segura: contesto };
+}
+
+// GET /api/codigo?c=EAN/UPC → nombre, marca y con qué buscar sus precios. Primero el catálogo de Mercado Libre (productos de
 // México); si no, UPCitemdb (gratis, 100 consultas al día sin registro).
 export async function codigoDeBarras(env, url) {
   const c = (url.searchParams.get('c') || '').replace(/\D/g, '');
@@ -133,18 +161,28 @@ export async function codigoDeBarras(env, url) {
       const detalle = await ml(env, `/products/${p.id}`);
       if (detalle) {
         const prod = aProducto(detalle);
-        respuesta = { ok: true, codigo: c, nombre: prod.nombre, marca: prod.marca, fuente: 'Mercado Libre' };
+        respuesta = { ok: true, codigo: c, nombre: prod.nombre, marca: prod.marca, modelo: prod.modelo, fuente: 'Mercado Libre' };
       }
     }
   }
   if (!respuesta) {
-    const r = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${c}`, { headers: { Accept: 'application/json' } });
-    if (r.status === 429) return json({ ok: false, error: 'Se acabaron las consultas de códigos de hoy. Escribe el nombre.' }, 429);
-    const d = await r.json().catch(() => ({}));
-    const item = d.items?.[0];
-    if (item?.title) respuesta = { ok: true, codigo: c, nombre: item.title, marca: item.brand || null, fuente: 'UPCitemdb' };
+    try {
+      const r = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${c}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12_000) });
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 429) throw new Error(d.code === 'TOO_FAST' ? 'Muchos códigos seguidos. Espera un minuto' : 'Se acabaron las consultas de códigos de hoy');
+      if (r.status >= 500) throw new Error(`Respondió con error (${r.status})`);
+      anotar(env, 'upcitemdb');
+      const item = d.items?.[0];
+      if (item?.title) respuesta = { ok: true, codigo: c, nombre: item.title.slice(0, 120), marca: item.brand || null, modelo: item.model || null, fuente: 'UPCitemdb' };
+    } catch (e) {
+      anotar(env, 'upcitemdb', e);
+      return json({ ok: false, error: `No se pudo buscar el código: ${motivo(e).toLowerCase()}. Escribe el nombre.` }, 502);
+    }
   }
   if (!respuesta) return json({ ok: false, vacio: true, error: 'No encontramos ese código. Escribe el nombre o toma una foto.' }, 404);
-  await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: CODIGO_SEGUNDOS });
+  const { busqueda, segura } = await busquedaDe(env, respuesta.nombre, respuesta.marca, respuesta.modelo);
+  respuesta.busqueda = busqueda;
+  // Si eBay no contestó no se sabe si esa búsqueda sirve: se recuerda poco.
+  await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: segura ? CODIGO_SEGUNDOS : 3600 });
   return json({ ...respuesta, cache: false });
 }

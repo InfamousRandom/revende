@@ -1,4 +1,4 @@
-import { CameraView, useCameraPermissions, type BarcodeScanningResult } from 'expo-camera';
+import { CameraView, type BarcodeScanningResult } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Image } from 'expo-image';
@@ -7,35 +7,41 @@ import { useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { esModo, ModosCamara, type ModoCamara } from '@/components/modos-camara';
 import { PantallaVacia } from '@/components/pantalla-vacia';
 import { ThemedText } from '@/components/themed-text';
 import { Boton } from '@/components/ui';
 import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import { USAR_DATOS_DE_EJEMPLO } from '@/datos/ejemplo';
-import { datosDeCarta, leerEtiqueta, reducirFoto } from '@/datos/escaneo';
 import { agregarAlLote, useLote } from '@/datos/lote';
+import { usePermisoCamara } from '@/hooks/use-permiso-camara';
 import { useTheme } from '@/hooks/use-theme';
 
-export type Modo = 'identificar' | 'codigo' | 'lote' | 'cartas';
-const MODOS: { id: Modo; nombre: string; ayuda: string }[] = [
-  { id: 'identificar', nombre: 'IDENTIFICAR', ayuda: 'Toma una o varias fotos (frente, etiqueta, código) y toca Identificar' },
-  { id: 'codigo', nombre: 'CÓDIGO', ayuda: 'Apunta al código de barras' },
-  { id: 'lote', nombre: 'LOTE', ayuda: 'Toma una foto o lee el código de cada artículo; al final buscamos todos' },
-  { id: 'cartas', nombre: 'CARTAS', ayuda: 'Foto de la carta Pokémon completa, con el nombre y el número visibles' },
-];
+type Modo = Exclude<ModoCamara, 'vivo'>;
+const AYUDA: Record<Modo, string> = {
+  identificar: 'Toma una o varias fotos (frente, etiqueta, código) y toca Identificar',
+  codigo: 'Apunta al código de barras',
+  lote: 'Toma una foto o lee el código de cada artículo; al final buscamos todos',
+  cartas: 'Foto de la carta Pokémon completa, con el nombre y el número visibles',
+  deportivas: 'Toma el frente de la tarjeta y luego el reverso',
+};
 const CODIGOS = ['ean13', 'ean8', 'upc_a', 'upc_e'] as const;
 /** Fotos de un mismo artículo para identificarlo mejor. */
 const MAX_FOTOS = 5;
+/** De una tarjeta deportiva: frente y reverso (ahí vienen el número y el año). */
+const MAX_TARJETA = 2;
 
 /** Cámara a pantalla completa (estilo SellRaze): foto para identificar o lectura de código de barras. */
 export default function Capturar() {
   // Desde un resultado aproximado: falta la foto de la etiqueta del mismo artículo.
-  const previo = useLocalSearchParams<{ foto?: string; extra?: string }>();
+  const previo = useLocalSearchParams<{ foto?: string; extra?: string; modo?: string }>();
+  const paraReverso = Boolean(previo.foto) && previo.modo === 'deportivas';
   const paraEtiqueta = Boolean(previo.foto);
   const theme = useTheme();
-  const [permiso, pedirPermiso] = useCameraPermissions();
+  const { permitida, boton: permitir } = usePermisoCamara();
   const camara = useRef<CameraView>(null);
-  const [modo, setModo] = useState<Modo>('identificar');
+  const [modo, setModo] = useState<Modo>(esModo(previo.modo) && previo.modo !== 'vivo' ? previo.modo : 'identificar');
+  const [saliendo, setSaliendo] = useState(false);
   const [frontal, setFrontal] = useState(false);
   const [cuadricula, setCuadricula] = useState(false);
   const [ocupado, setOcupado] = useState(false);
@@ -62,9 +68,7 @@ export default function Capturar() {
         agregarAlLote({ tipo: 'foto', uri: foto.uri });
         avisarAgregado(`Agregado al lote (${lote.length + 1})`);
       } else if (modo === 'cartas') {
-        avisarAgregado('Leyendo la carta…');
-        const datos = datosDeCarta(await leerEtiqueta(await reducirFoto(foto.uri)));
-        router.replace({ pathname: '/cartas', params: datos });
+        router.replace({ pathname: '/cartas', params: { foto: foto.uri } });
       } else {
         agregarFotos([foto.uri]);
       }
@@ -73,7 +77,11 @@ export default function Capturar() {
     }
   };
 
+  const irADeportivas = (uris: string[]) =>
+    router.replace({ pathname: '/deportivas', params: { foto: uris[0], extra: uris[1] ?? '' } });
+
   const agregarFotos = (uris: string[]) => {
+    if (paraReverso) return irADeportivas([previo.foto!, uris[0]]);
     if (previo.foto) {
       let antes: string[] = [];
       try {
@@ -82,17 +90,27 @@ export default function Capturar() {
       irAResultado({ foto: previo.foto, extra: JSON.stringify([...antes, ...uris].slice(1 - MAX_FOTOS)) });
       return;
     }
-    const espacio = MAX_FOTOS - fotos.length;
-    if (espacio <= 0) return avisarAgregado(`Máximo ${MAX_FOTOS} fotos por artículo`);
+    // Sin permiso de cámara no se ve la bandeja de fotos: con las de la galería se busca de una vez.
+    if (!permitida) {
+      if (modo === 'deportivas') return irADeportivas(uris.slice(0, MAX_TARJETA));
+      return irAResultado({ foto: uris[0], extra: uris.length > 1 ? JSON.stringify(uris.slice(1, MAX_FOTOS)) : undefined });
+    }
+    const maximo = modo === 'deportivas' ? MAX_TARJETA : MAX_FOTOS;
+    const espacio = maximo - fotos.length;
+    if (espacio <= 0) return avisarAgregado(modo === 'deportivas' ? 'Ya están frente y reverso: toca Buscar' : `Máximo ${MAX_FOTOS} fotos por artículo`);
     const nuevas = uris.slice(0, espacio);
+    // Con frente y reverso ya no hace falta nada más: se busca sola.
+    if (modo === 'deportivas' && fotos.length + nuevas.length === MAX_TARJETA) return irADeportivas([...fotos, ...nuevas]);
     setFotos((f) => [...f, ...nuevas]);
     const total = fotos.length + nuevas.length;
+    if (modo === 'deportivas') return;
     avisarAgregado(`${total} ${total === 1 ? 'foto' : 'fotos'} · toma más o toca Identificar`);
   };
 
   // Todas las fotos sirven para identificar (etiqueta, código, Lens) y se guardan con el artículo.
   const identificar = () => {
     if (!fotos.length) return;
+    if (modo === 'deportivas') return irADeportivas(fotos);
     irAResultado({ foto: fotos[0], extra: fotos.length > 1 ? JSON.stringify(fotos.slice(1)) : undefined });
   };
 
@@ -106,6 +124,7 @@ export default function Capturar() {
     });
     if (r.canceled || !r.assets.length) return;
     const uris = r.assets.map((a) => a.uri);
+    if (modo === 'cartas') return router.replace({ pathname: '/cartas', params: { foto: uris[0] } });
     if (modo === 'lote') {
       uris.forEach((uri) => agregarAlLote({ tipo: 'foto', uri }));
       avisarAgregado(`${uris.length} ${uris.length === 1 ? 'foto agregada' : 'fotos agregadas'} al lote`);
@@ -124,6 +143,19 @@ export default function Capturar() {
     irAResultado({ codigo: data });
   };
 
+  const cambiarModo = (m: ModoCamara) => {
+    if (m === 'vivo') {
+      // La cámara en vivo es otra y no pueden estar abiertas las dos: primero se cierra esta.
+      setSaliendo(true);
+      setTimeout(() => router.replace('/en-vivo'), 300);
+      return;
+    }
+    leido.current = false;
+    // Las fotos son de una cosa o de la otra, no se mezclan.
+    if ((modo === 'deportivas') !== (m === 'deportivas')) setFotos([]);
+    setModo(m);
+  };
+
   const cerrar = (
     <Pressable
       accessibilityRole="button"
@@ -135,9 +167,9 @@ export default function Capturar() {
     </Pressable>
   );
 
-  if (!permiso) return <View style={[styles.contenedor, { backgroundColor: '#000' }]} />;
+  if (permitida === null || saliendo) return <View style={[styles.contenedor, { backgroundColor: '#000' }]} />;
 
-  if (!permiso.granted) {
+  if (!permitida) {
     return (
       <SafeAreaView style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
         <View style={styles.arriba}>{cerrar}</View>
@@ -147,7 +179,7 @@ export default function Capturar() {
           texto="La necesitamos para tomarle foto a los artículos y leer códigos de barras. Las fotos solo se usan para buscar precios."
         />
         <View style={styles.opcionesSinCamara}>
-          <Boton texto="Permitir cámara" Icono={Camera} onPress={pedirPermiso} />
+          <Boton texto={permitir.texto} Icono={Camera} onPress={permitir.onPress} />
           <Boton texto="Elegir foto de la galería" variante="secundario" Icono={Images} onPress={desdeGaleria} />
           <Boton texto="Registrar sin foto" variante="secundario" Icono={PencilLine} onPress={() => router.replace('/registrar')} />
         </View>
@@ -155,9 +187,11 @@ export default function Capturar() {
     );
   }
 
-  const ayuda = paraEtiqueta
+  const ayuda = paraReverso || (modo === 'deportivas' && fotos.length)
+    ? 'Ahora el reverso, de cerca: que se lean el número y el año'
+    : paraEtiqueta
     ? 'Acércate a la etiqueta del modelo. Suele estar abajo o atrás.'
-    : (MODOS.find((m) => m.id === modo)?.ayuda ?? '');
+    : AYUDA[modo];
 
   return (
     <View style={[styles.contenedor, { backgroundColor: '#000' }]}>
@@ -219,7 +253,7 @@ export default function Capturar() {
             </ThemedText>
           </View>
 
-          {modo === 'identificar' && fotos.length ? (
+          {(modo === 'identificar' || modo === 'deportivas') && fotos.length ? (
             <View style={styles.bandeja}>
               {fotos.map((uri, i) => (
                 <Pressable
@@ -235,12 +269,12 @@ export default function Capturar() {
               ))}
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`Identificar con ${fotos.length} ${fotos.length === 1 ? 'foto' : 'fotos'}`}
+                accessibilityLabel={`Buscar con ${fotos.length} ${fotos.length === 1 ? 'foto' : 'fotos'}`}
                 onPress={identificar}
-                style={({ pressed }) => [styles.identificar, { backgroundColor: theme.primario, opacity: pressed ? 0.8 : 1 }]}>
+                style={({ pressed }) => [styles.identificar, { backgroundColor: modo === 'deportivas' ? 'rgba(0,0,0,0.7)' : theme.primario, opacity: pressed ? 0.8 : 1 }]}>
                 <Search size={IconSize.sm} color="#FFFFFF" />
                 <ThemedText type="cuerpoFuerte" style={{ color: '#FFFFFF' }}>
-                  Identificar
+                  {modo === 'deportivas' ? 'Buscar sin reverso' : 'Identificar'}
                 </ThemedText>
               </Pressable>
             </View>
@@ -284,33 +318,19 @@ export default function Capturar() {
             </Pressable>
           </View>
 
-          <View style={styles.modos} accessibilityRole="tablist">
-            {(paraEtiqueta ? [] : MODOS).map((m) => (
-              <Pressable
-                key={m.id}
-                accessibilityRole="tab"
-                accessibilityLabel={m.nombre}
-                aria-selected={modo === m.id}
-                onPress={() => {
-                  leido.current = false;
-                  setModo(m.id);
-                }}
-                style={styles.modo}>
-                <ThemedText type="cuerpoFuerte" style={{ color: modo === m.id ? '#FFFFFF' : 'rgba(255,255,255,0.55)' }}>
-                  {m.nombre}
-                </ThemedText>
-              </Pressable>
-            ))}
-            {USAR_DATOS_DE_EJEMPLO ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Simular un escaneo de ejemplo"
-                onPress={() => router.replace({ pathname: '/resultado', params: { consulta: 'Nintendo Switch Lite' } })}
-                style={styles.modo}>
-                <FlaskConical size={IconSize.sm} color={theme.destacado} />
-              </Pressable>
-            ) : null}
-          </View>
+          {paraEtiqueta ? null : (
+            <ModosCamara actual={modo} onCambio={cambiarModo}>
+              {USAR_DATOS_DE_EJEMPLO ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Simular un escaneo de ejemplo"
+                  onPress={() => router.replace({ pathname: '/resultado', params: { consulta: 'Nintendo Switch Lite' } })}
+                  style={styles.simular}>
+                  <FlaskConical size={IconSize.sm} color={theme.destacado} />
+                </Pressable>
+              ) : null}
+            </ModosCamara>
+          )}
         </View>
       </SafeAreaView>
     </View>
@@ -476,14 +496,7 @@ const styles = StyleSheet.create({
     width: 84,
     height: 84,
   },
-  modos: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: Spacing.xs,
-  },
-  modo: {
+  simular: {
     minHeight: TocableMinimo,
     paddingHorizontal: Spacing.sm,
     justifyContent: 'center',

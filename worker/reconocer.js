@@ -1,6 +1,7 @@
 // Revende 3, Fase 1: reconocer los aparatos de una foto con IA gratuita.
 // Lo que sale de aquí siempre es "aproximado": la app lo verifica con etiqueta, código o Pablo.
 // Para cambiar de proveedor o de orden basta con tocar PROVEEDORES.
+import { anotar } from './anotar.js';
 import { esGenerico } from './coincide.js';
 import { modelosDelNumero } from './ebay.js';
 import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './util.js';
@@ -11,7 +12,7 @@ const MODELO_RESPALDO = '@cf/google/gemma-4-26b-a4b-it';
 const MAX_BYTES = 1.5 * 1024 * 1024; // por foto; la app las manda reducidas (~150-300 KB)
 const MAX_FOTOS = 5;
 const TIPOS = ['image/jpeg', 'image/png', 'image/webp'];
-const VERSION = 'reconocer6'; // cambia si cambia la pregunta o la forma de la respuesta
+const VERSION = 'reconocer7'; // cambia si cambia la pregunta o la forma de la respuesta
 const DIA = 24 * 60 * 60;
 // Workers AI regala 10,000 neuronas al día. La app se detiene antes, para que nunca haya cobro.
 const TOPE_NEURONAS = 9000;
@@ -77,21 +78,26 @@ const deGemini = (id, modelo, limite) => ({
   async disponible(env) {
     return Boolean(env.GEMINI_API_KEY) && !(await env.CACHE?.get(`pausa-${id}`));
   },
-  async preguntar(env, fotos, tipo) {
+  async preguntar(env, fotos, tipo, que) {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelo(env)}:generateContent`, {
       method: 'POST',
       signal: AbortSignal.timeout(limite),
       headers: { 'content-type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [...fotos.map((data) => ({ inlineData: { mimeType: tipo, data } })), { text: preguntaPara(fotos) }] }],
-        generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: fotos.length > 1 ? ESQUEMA_VARIAS : ESQUEMA },
+        contents: [{ role: 'user', parts: [...fotos.map((data) => ({ inlineData: { mimeType: tipo, data } })), { text: que.pregunta(fotos) }] }],
+        generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: que.esquema(fotos) },
       }),
     });
     if (!r.ok) {
       const detalle = await r.text();
       // Sin cuota: no insistir. Si se acabó la del día se vuelve a probar cada hora; si es la del minuto, en 60 s.
-      if (r.status === 429) await env.CACHE?.put(`pausa-${id}`, '1', { expirationTtl: /PerDay/i.test(detalle) ? 3600 : 60 });
-      throw new Error(`${id} respondió ${r.status}`);
+      const delDia = /PerDay/i.test(detalle);
+      if (r.status === 429) await env.CACHE?.put(`pausa-${id}`, delDia ? 'dia' : 'minuto', { expirationTtl: delDia ? 3600 : 60 });
+      throw new Error(
+        r.status === 429
+          ? delDia ? 'Se acabaron las fotos gratis de hoy' : 'Muchas fotos en un minuto'
+          : r.status >= 500 ? `Google está saturado (${r.status})` : `Google no aceptó la consulta (${r.status})`,
+      );
     }
     const datos = await r.json();
     return { texto: (datos.candidates?.[0]?.content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('') };
@@ -109,13 +115,13 @@ const workersAi = {
     const fila = await env.DB.prepare('SELECT neuronas FROM uso_ia WHERE fecha = ? AND proveedor = ?').bind(this.hoy(), this.id).first();
     return (fila?.neuronas ?? 0) < TOPE_NEURONAS;
   },
-  async preguntar(env, fotos, tipo) {
+  async preguntar(env, fotos, tipo, que) {
     const consulta = env.AI.run(MODELO_RESPALDO, {
       messages: [
         {
           role: 'user',
           content: [
-            { type: 'text', text: preguntaPara(fotos) },
+            { type: 'text', text: que.pregunta(fotos) },
             ...fotos.map((f) => ({ type: 'image_url', image_url: { url: `data:${tipo};base64,${f}` } })),
           ],
         },
@@ -280,10 +286,21 @@ async function usoDeHoy(env) {
   return Object.fromEntries(PROVEEDORES.map((p, i) => [p.id, filas[i].results[0]?.usos ?? 0]));
 }
 
+/** Para la pantalla de estado: fotos de hoy por IA y cuánto lleva la de respaldo de su tope gratis. */
+export async function usoDeIa(env) {
+  const usos = await usoDeHoy(env);
+  const fila = await env.DB.prepare('SELECT neuronas FROM uso_ia WHERE fecha = ? AND proveedor = ?').bind(workersAi.hoy(), workersAi.id).first();
+  return {
+    fotosHoy: (usos.gemini ?? 0) + (usos['gemini-dos'] ?? 0),
+    respaldoHoy: usos.respaldo ?? 0,
+    respaldoPorcentaje: Math.min(100, Math.round(((fila?.neuronas ?? 0) / TOPE_NEURONAS) * 100)),
+  };
+}
+
 // ---------- Rutas ----------
 
 // Rutas nuevas: exigen siempre el código del dispositivo (no basta con venir de la web vieja).
-async function soloDispositivo(request, env) {
+export async function soloDispositivo(request, env) {
   if (!request.headers.has(ENCABEZADO_DISPOSITIVO)) return json({ ok: false, error: 'Falta el código del dispositivo.' }, 401);
   return verificarAcceso(request, env);
 }
@@ -299,41 +316,43 @@ export function separarFotos(bytes, tamanos) {
 }
 
 /**
- * POST /api/reconocer → { objetos, proveedor, cache, uso }. El cuerpo es una foto, o varias del mismo
- * artículo pegadas una tras otra con `?tamanos=12345,23456`. Siempre es una sola consulta a la IA.
+ * Recibe las fotos y se las pasa a la IA. El cuerpo es una foto, o varias del mismo artículo pegadas una
+ * tras otra con `?tamanos=12345,23456`; siempre es una sola consulta. `que` dice qué se busca:
+ * { version, pregunta(fotos), esquema(fotos), leer(texto), completar?(valor) }.
+ * → { error: Response } o { valor, proveedor, cache }.
  */
-export async function reconocer(request, env) {
-  if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
+export async function verFotos(request, env, que) {
+  const alto = (error, status) => ({ error: json({ ok: false, error }, status) });
+  if (request.method !== 'POST') return alto('Usa POST', 405);
   const sinPermiso = await soloDispositivo(request, env);
-  if (sinPermiso) return sinPermiso;
+  if (sinPermiso) return { error: sinPermiso };
 
   const tipo = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-  if (!TIPOS.includes(tipo)) return json({ ok: false, error: 'Manda una foto (JPG, PNG o WebP)' }, 415);
+  if (!TIPOS.includes(tipo)) return alto('Manda una foto (JPG, PNG o WebP)', 415);
   const bytes = new Uint8Array(await request.arrayBuffer());
-  if (!bytes.length) return json({ ok: false, error: 'La foto llegó vacía. Intenta de nuevo.' }, 400);
+  if (!bytes.length) return alto('La foto llegó vacía. Intenta de nuevo.', 400);
   const tamanos = new URL(request.url).searchParams.get('tamanos') || '';
   const fotos = separarFotos(bytes, tamanos);
-  if (!fotos) return json({ ok: false, error: 'Las fotos llegaron incompletas. Intenta de nuevo.' }, 400);
-  if (fotos.some((f) => f.length > MAX_BYTES)) return json({ ok: false, error: 'La foto es demasiado grande' }, 413);
+  if (!fotos) return alto('Las fotos llegaron incompletas. Intenta de nuevo.', 400);
+  if (fotos.some((f) => f.length > MAX_BYTES)) return alto('La foto es demasiado grande', 413);
 
-  const responder = async ({ objetos, proveedor }, cache) =>
-    json({ ok: true, objetos: await conCorrecciones(env, objetos), proveedor, cache, uso: await usoDeHoy(env) });
-
-  const clave = `${VERSION}:${fotos.length > 1 ? `${tamanos}:` : ''}${await huella(bytes)}`;
+  const clave = `${que.version}:${fotos.length > 1 ? `${tamanos}:` : ''}${await huella(bytes)}`;
   const guardado = await env.CACHE?.get(clave, 'json');
-  if (guardado) return responder(guardado, true);
+  if (guardado) return { ...guardado, cache: true };
 
   const enBase64 = fotos.map(aBase64);
   const intentar = async (p) => {
     if (!(await p.disponible(env))) throw new Error(`${p.id} no está disponible`);
     try {
-      const { texto, neuronas } = await p.preguntar(env, enBase64, tipo);
-      const objetos = leerObjetos(texto);
-      await contar(env, p, { fallo: !objetos, neuronas });
-      if (!objetos) throw new RespuestaIlegible(`${p.id} contestó algo ilegible`);
-      return { objetos, p };
+      const { texto, neuronas } = await p.preguntar(env, enBase64, tipo, que);
+      const valor = que.leer(texto);
+      await contar(env, p, { fallo: !valor, neuronas });
+      if (!valor) throw new RespuestaIlegible('Contestó algo que no se entiende');
+      anotar(env, p.id);
+      return { valor, p };
     } catch (e) {
-      console.error('reconocer', String(e).slice(0, 200));
+      console.error('reconocer', p.id, String(e).slice(0, 200));
+      anotar(env, p.id, e);
       if (!(e instanceof RespuestaIlegible)) await contar(env, p, { fallo: true, neuronas: p === workersAi ? NEURONAS_DE_MAS * fotos.length : 0 });
       throw e;
     }
@@ -348,14 +367,35 @@ export async function reconocer(request, env) {
     .catch(() => intentar(workersAi))
     .catch(() => null);
   if (visto) {
-    const { objetos, p } = visto;
-    if (objetos[0]) objetos[0] = await conSuNumero(env, objetos[0]);
-    const resultado = { objetos: objetos.map(({ deNumero, ...o }) => o), proveedor: p.esGemini ? 'gemini' : p.id };
+    const { valor, p } = visto;
+    const resultado = { valor: que.completar ? await que.completar(env, valor) : valor, proveedor: p.esGemini ? 'gemini' : p.id };
     // Lo del respaldo se recuerda poco, para volver a preguntarle a Gemini cuando se pueda.
     await env.CACHE?.put(clave, JSON.stringify(resultado), { expirationTtl: p.esGemini ? 7 * DIA : 3600 });
-    return responder(resultado, false);
+    return { ...resultado, cache: false };
   }
-  return json({ ok: false, error: 'La IA gratuita no está disponible en este momento.' }, 503);
+  // 429 = no hay más por hoy (la app deja de tomar fotos sola); 503 = es cosa de esperar.
+  const pausas = await Promise.all([gemini, geminiDos].map((p) => env.CACHE?.get(`pausa-${p.id}`)));
+  if (pausas.every((p) => p === 'dia')) return alto('Se acabaron las fotos gratis de hoy. Vuelven en la madrugada.', 429);
+  if (pausas.some(Boolean)) return alto('Van muchas fotos seguidas para la IA gratuita. Espera un minuto.', 503);
+  return alto('La IA gratuita no está disponible en este momento.', 503);
+}
+
+const APARATOS = {
+  version: VERSION,
+  pregunta: preguntaPara,
+  esquema: (fotos) => (fotos.length > 1 ? ESQUEMA_VARIAS : ESQUEMA),
+  leer: leerObjetos,
+  async completar(env, objetos) {
+    if (objetos[0]) objetos[0] = await conSuNumero(env, objetos[0]);
+    return objetos.map(({ deNumero, ...o }) => o);
+  },
+};
+
+/** POST /api/reconocer → { objetos, proveedor, cache, uso }: los aparatos que se ven en la foto. */
+export async function reconocer(request, env) {
+  const r = await verFotos(request, env, APARATOS);
+  if (r.error) return r.error;
+  return json({ ok: true, objetos: await conCorrecciones(env, r.valor), proveedor: r.proveedor, cache: r.cache, uso: await usoDeHoy(env) });
 }
 
 /** POST /api/correcciones { ia, correcto }: la IA dijo una cosa y era otra. */
@@ -368,7 +408,11 @@ export async function corregir(request, env) {
   const ia = normalizar(c?.ia).slice(0, 120);
   const correcto = String(c?.correcto ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (!ia || correcto.length < 2) return json({ ok: false, error: 'Falta el modelo correcto' }, 400);
-  if (normalizar(correcto) === ia) return json({ ok: true, guardada: false });
+  if (normalizar(correcto) === ia) {
+    // La IA tenía razón: solo importa si antes se había corregido, para que ahora pese más lo que dijo ella.
+    const antes = await env.DB.prepare('SELECT 1 FROM correcciones WHERE ia_clave = ? LIMIT 1').bind(ia).first();
+    if (!antes) return json({ ok: true, guardada: false });
+  }
   await env.DB.prepare(
     `INSERT INTO correcciones (ia_clave, correcto) VALUES (?, ?)
      ON CONFLICT (ia_clave, correcto) DO UPDATE SET veces = veces + 1, actualizado_en = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,

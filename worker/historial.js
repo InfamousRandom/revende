@@ -1,5 +1,6 @@
 // Fase 3: historial en D1 (catálogo de productos y operaciones de compra/venta).
 // Sin clave (decisión de Pablo, 2026-10-16): como precios, solo acepta llamadas desde la app.
+import { mismoArticulo } from './coincide.js';
 import { json, normalizar, verificarAcceso } from './util.js';
 import { escribirCsv, leerCsv } from './csv.js';
 import { borrarFoto, borrarFotosDeOperacion, hacerPortada, listarFotos, ordenarFotos, servirFoto, subirFoto } from './fotos.js';
@@ -133,13 +134,13 @@ async function productosQueCoinciden(env, q) {
 // Palabras que no distinguen un producto de otro ("128 gb" no hace igual a un iPhone y un Galaxy).
 const PALABRAS_GENERICAS = new Set(['de', 'del', 'la', 'el', 'los', 'las', 'con', 'y', 'en', 'para', 'sin', 'gb', 'tb', 'mb', 'nuevo', 'usado', 'original']);
 
-// Para referencias hay que estar seguros de que es el mismo artículo: código de barras exacto o
-// al menos 60 % de las palabras importantes de la búsqueda.
+// Para referencias hay que estar seguros de que es el mismo artículo: código de barras exacto o el mismo modelo.
+// La venta de una "SoundLink Color II" no dice cuánto vale una "SoundLink Color".
 async function productoParaReferencias(env, q) {
   const importantes = q.split(' ').filter((p) => p.length > 1 && !PALABRAS_GENERICAS.has(p));
   if (!importantes.length) return { producto: null, otros: [] };
   const candidatos = (await productosQueCoinciden(env, importantes.join(' '))).filter(
-    (p) => p.por_codigo || p.aciertos / p.palabras >= 0.6,
+    (p) => p.por_codigo || mismoArticulo(p.nombre, q),
   );
   return {
     producto: candidatos[0] || null,
@@ -192,8 +193,17 @@ async function crearProducto(request, env) {
 const CAMPOS_OPERACION = [
   'producto_id', 'condicion', 'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado',
   'fecha_publicado', 'precio_venta', 'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn',
-  'precio_nuevo_ref', 'notas', 'fecha_descartado', 'verificado_por',
+  'precio_nuevo_ref', 'notas', 'fecha_descartado', 'verificado_por', 'trae_cargador', 'trae_caja',
 ];
+
+// Sí, no o no se sabe (null). Del CSV llega como texto.
+function siONo(valor, campo) {
+  if (valor === undefined || valor === null || valor === '') return null;
+  const v = normalizar(valor);
+  if (['1', 'si', 'true'].includes(v)) return 1;
+  if (['0', 'no', 'false'].includes(v)) return 0;
+  return fallar(`${campo}: usa sí o no`);
+}
 
 // Valida y limpia los campos presentes en `c` (los ausentes no se tocan).
 function limpiarOperacion(c) {
@@ -207,6 +217,8 @@ function limpiarOperacion(c) {
   if (hay('condicion')) o.condicion = opcion(c.condicion, 'Condición', CONDICIONES);
   // Sin valor se queda lo que ya tenía (o 'confirmado' si es nuevo): nunca se guarda vacío.
   if (c.verificado_por != null) o.verificado_por = opcion(c.verificado_por, 'Cómo se verificó', VERIFICADO_POR) ?? 'confirmado';
+  if (hay('trae_cargador')) o.trae_cargador = siONo(c.trae_cargador, 'Trae cargador');
+  if (hay('trae_caja')) o.trae_caja = siONo(c.trae_caja, 'Trae caja');
   if (hay('canal')) o.canal = opcion(c.canal, 'Dónde se vendió', CANALES);
   for (const [k, nombre] of [
     ['precio_compra', 'Precio de compra'],
@@ -568,7 +580,7 @@ const COLUMNAS_CSV = [
   'producto', 'categoria', 'marca', 'modelo', 'variante', 'codigo_barras', 'condicion',
   'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado', 'fecha_publicado',
   'precio_venta', 'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn', 'precio_nuevo_ref', 'notas',
-  'fecha_descartado', 'verificado_por',
+  'fecha_descartado', 'verificado_por', 'trae_cargador', 'trae_caja',
 ];
 const MAX_CSV_BYTES = 1024 * 1024;
 const MAX_FILAS_CSV = 2000;
@@ -612,6 +624,8 @@ const ALIAS_CSV = {
   notas: ['notas', 'nota'],
   fecha_descartado: ['fecha descartado', 'fecha de descarte', 'descartado'],
   verificado_por: ['verificado por'],
+  trae_cargador: ['trae cargador', 'cargador'],
+  trae_caja: ['trae caja', 'caja'],
 };
 const nombreColumna = (t) => normalizar(t).replace(/_/g, ' ').replace(/\s+/g, ' ');
 

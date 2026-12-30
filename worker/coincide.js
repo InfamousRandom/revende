@@ -17,18 +17,34 @@ const TIPOS = palabras(`mouse mice raton ratones teclado keyboard router ruteado
   wifi wi-fi band dual broadband`);
 const RELLENO = palabras(`de del la el los las con para por y o en the for with and of a original nuevo nueva new usado usada used
   negro negra black blanco blanca white gris gray grey plata plateado silver azul blue rojo roja red verde green rosa pink dorado
-  gold grafito graphite morado purple amarillo color modelo model marca version edicion edition`);
+  gold grafito graphite morado purple amarillo modelo model marca version edicion edition gen`);
 const VARIANTES = ['pro', 'max', 'ultra', 'lite', 'mini', 'plus', 'oled'];
+// "Color negro" lo describe; "SoundLink Color" es el nombre.
+const DICE_COLOR =
+  /\b(?:(?:a|en|full) color\b|colou?r(?=[\s:-]+(?:negr|black|blanc|white|gris|gr[ae]y|plat|silver|azul|blue|roj|red\b|verde|green|ros[ae]|pink|dorad|gold|grafito|graphite|morad|purple|amarill|yellow|naranja|orange|carb|midnight|beige|caf|marr|brown)))/gi;
 const UNIDAD = /^\d+(gb|tb|mb|mah|w|v|hz|khz|mhz|ghz|mm|cm|in|p|k|g|mbps|gbps|dpi|fps|pulgadas)$/;
-// Clase de WiFi o de USB: la comparten muchos modelos.
-const CLASE = /^((n|ac|ax|be)\d{3,4}|usb\d*|wifi\d*|ps2|80211\w*)$/;
+// Clase de WiFi, de USB o de resistencia al agua: la comparten muchos modelos.
+const CLASE = /^((n|ac|ax|be)\d{3,4}|usb\d*|wifi\d*|ps2|80211\w*|ip[x\d]\d)$/;
 const ANIO = /^(19|20)\d\d$/;
+const ORDINALES = { primera: 1, first: 1, segunda: 2, second: 2, tercera: 3, third: 3, cuarta: 4, fourth: 4, quinta: 5, fifth: 5, sexta: 6, sixth: 6, septima: 7, octava: 8, novena: 9, decima: 10 };
 
 const limpiar = (t) =>
   normalizar(t)
+    .replace(/ps\/2/g, ' ')
+    // "PS2" también es el conector de un mouse: el PlayStation 2 se llama distinto para no confundirlos.
+    .replace(/play ?station ?2\b/g, 'psdos2')
+    .replace(/\bps ?2\b/g, (ps2, _, todo) => (/\b(mouse|mice|raton|teclado|keyboard|trackball)\b/.test(todo) ? ps2 : 'psdos2'))
     .replace(/play ?station ?(\d)/g, 'ps$1')
     .replace(/\bps (\d)\b/g, 'ps$1')
-    .replace(/ps\/2/g, ' ')
+    .replace(/\bnintendo 64\b/g, 'n64')
+    // "2nd Gen", "2da generación", "segunda generación" y "Gen 2" → "2 gen"; "Wi-Fi 6E" es una clase, no un modelo.
+    .replace(/\b([a-z]+) (?=gen(?:eracion|eration)?\b)/g, (todo, p) => (ORDINALES[p] ? `${ORDINALES[p]} ` : todo))
+    .replace(/\b(\d{1,2})(?:st|nd|rd|th|da|ra|ta|va|era|a)?[ª°.]{0,2} ?gen(?:eracion|eration)?\b/g, '$1 gen')
+    .replace(/\bgen(?:eracion|eration)? (\d{1,2})\b(?! gen)/g, '$1 gen')
+    .replace(/(\d)\+(?![a-z0-9])/g, '$1 plus') // "Surface Pro 7+"
+    .replace(/\bwi-?fi \d[a-z]?\b/g, 'wifi')
+    .replace(/\bii\b/g, '2') // "Cloud II" y "Cloud 2"
+    .replace(/\biii\b/g, '3')
     .replace(/(\d)[.,](\d)/g, '$1$2')
     .replace(/(\d+) (gb|tb|mb|ghz|mhz|hz|dpi|mm|pulgadas)\b/g, '$1$2')
     .replace(/[^a-z0-9+-]+/g, ' ')
@@ -38,20 +54,25 @@ const frontera = (patron) => new RegExp(`(?<![a-z0-9])${patron}(?![a-z0-9])`);
 // "wh-1000xm4" también se escribe "WH1000XM4" o "WH 1000 XM4"; "R7000" no es "R7000P", pero sí "R7000v2".
 const patronDe = (clave) => frontera(`${clave.match(/[a-z]+|\d+/g).map((s) => [...s].join('-?')).join('[\\s-]*')}(?:[\\s-]*v\\d+)?`);
 
-/** Separa lo que se busca en números de modelo, palabras propias y palabras genéricas. */
-function analizar(consulta) {
+/** Separa lo que se busca en números de modelo, palabras propias y palabras genéricas; `orden` son las dos primeras, como vienen. */
+function analizar(consulta, conColor = false) {
   const modelos = [];
   const propias = [];
+  const orden = [];
   let tipos = 0;
-  for (const cruda of limpiar(consulta).split(' ')) {
+  for (const cruda of limpiar(conColor ? consulta : String(consulta ?? '').replace(DICE_COLOR, ' ')).split(' ')) {
     const p = cruda.replace(/^[-+]+|[-+]+$/g, '');
     const junta = p.replace(/[-+]/g, '');
     if (!junta || RELLENO.has(p) || UNIDAD.test(junta) || ANIO.test(junta)) continue;
     if (TIPOS.has(p) || CLASE.test(junta)) tipos++;
-    else if ((/[a-z]/.test(junta) && /\d/.test(junta) && junta.length >= 3) || /^\d{3,}$/.test(junta)) modelos.push(junta);
-    else propias.push(...p.split(/[-+]/).filter(Boolean));
+    else if ((/[a-z]/.test(junta) && /\d/.test(junta) && junta.length >= 3) || /^\d{3,}$/.test(junta)) modelos.push(junta), orden.push(junta);
+    else {
+      const partes = p.split(/[-+]/).filter(Boolean);
+      propias.push(...partes);
+      orden.push(...partes);
+    }
   }
-  return { modelos, propias, tipos };
+  return { modelos, propias, orden, tipos };
 }
 
 /** Modelos con letras y números que menciona un título: "Mouse Logitech B100 M-U0026" → ["b100", "mu0026"]. */
@@ -74,13 +95,149 @@ const NUMERO_DE_PARTE = /\b(part|parte|p\/?n)\s*(#|no\.|number|numero|num\.)/g;
 /** Título sin lo que solo describe lo incluido, para buscar palabras de accesorio. */
 export const sinIncluidos = (titulo) => ` ${limpiar(normalizar(titulo).replace(NUMERO_DE_PARTE, ' ')).replace(INCLUIDO, ' ').replace(/[^a-z0-9+]+/g, ' ').trim()} `;
 
+// Donde acaba el nombre y empieza la descripción: "JBL Flip 6 - Portable Waterproof Speaker, Black".
+const CORTE = /\s+[-–—|·:+]\s+|[,;|([\]).]+(?:\s|$)|[([]/;
+const DESCRIBE = palabras(`de del con para por y en the for with and of a to mit fur model modelo edition edicion version`);
+const COLORES = palabras(`negro negros negra negras black blanco blancos blanca blancas white gris grises gray grey plata plateado silver azul azules
+  blue rojo rojos roja rojas red verde verdes green rosa pink dorado gold grafito graphite morado purple amarillo carbon midnight`);
+
+/**
+ * Los catálogos dan nombres largos ("Consola Nintendo Switch Oled Blanco 64gb 4gb Ram Portátil") y así casi
+ * ningún anuncio coincide. Deja qué es, la marca y el modelo: "Consola Nintendo Switch Oled". null si no alcanza.
+ */
+export function busquedaCorta(nombre, marca) {
+  const primera = normalizar(marca).split(' ')[0];
+  const dice = (p) => !['', primera].includes(p) && !TIPOS.has(p) && !RELLENO.has(p);
+  // "NETGEAR - Nighthawk…": si la primera parte es solo la marca, sigue en la siguiente.
+  let texto = '';
+  for (const p of String(nombre ?? '').replace(/[®™©"]/g, ' ').replace(DICE_COLOR, ' ').split(CORTE)) {
+    texto = `${texto} ${p ?? ''}`.trim();
+    if (limpiar(texto).split(' ').filter(dice).length > (primera ? 0 : 1)) break;
+  }
+  const todas = texto.split(/\s+/).map((p) => p.split('/')[0]); // "X/S/One" → "X"
+  const claves = todas.map((p) => limpiar(p));
+  // Antes de la marca solo importa qué es ("Control Microsoft Xbox…"), salvo "SoundLink Flex de la marca Bose".
+  const dondeMarca = primera ? claves.indexOf(primera) : -1;
+  const alFinal = dondeMarca > 0 && claves[dondeMarca - 1] === 'marca';
+  const inicio = dondeMarca > 0 && !alFinal ? dondeMarca : 0;
+  const cortas = alFinal ? [todas[dondeMarca]] : todas.slice(0, inicio).filter((_, i) => TIPOS.has(claves[i]));
+  const vistas = new Set(primera ? [primera] : []);
+  if (inicio === dondeMarca) cortas.push(todas[inicio]);
+  let marcaVista = Boolean(primera);
+  let propias = 0;
+  let conTipo = false;
+  for (let i = inicio; i < todas.length; i++) {
+    const p = claves[i];
+    const junta = p.replace(/[-+]/g, '');
+    if (!junta || vistas.has(p) || ANIO.test(junta)) continue;
+    if (DESCRIBE.has(p) || COLORES.has(p)) {
+      if (propias) break;
+      continue;
+    }
+    if (UNIDAD.test(junta)) {
+      // La capacidad y el 4K sí cambian el precio.
+      const que = /(gb|tb|\dk)$/.exec(junta)?.[1].slice(-1);
+      if (que && !vistas.has(`unidad ${que}`)) vistas.add(`unidad ${que}`), cortas.push(todas[i]);
+      continue;
+    }
+    const deTipo = TIPOS.has(p) || CLASE.test(junta);
+    // Ya se dijo el modelo y qué es: lo demás lo describe ("Xbox Wireless Controller | Carbon"), menos su número ("Mi Band 8").
+    const numero = /\d/.test(p) && ![...vistas].some((v) => /\d/.test(v));
+    if (!deTipo && ((conTipo && !numero) || propias >= 4)) break;
+    vistas.add(p);
+    cortas.push(todas[i]);
+    if (deTipo) conTipo ||= propias > 0;
+    else if (marcaVista) propias++;
+    else marcaVista = true;
+  }
+  // La generación suele venir al final: "… Speaker (2nd Gen)".
+  const generacion = / (\d{1,2}) gen /.exec(` ${limpiar(nombre)} `)?.[1];
+  if (generacion && !limpiar(cortas.join(' ')).split(' ').includes(generacion)) cortas.push(`${generacion}ª generación`);
+  const corta = cortas.join(' ').slice(0, 80);
+  return !propias || cortas.length < 2 || esGenerico(corta) ? null : corta;
+}
+
+/** Sin el número de parte si ya dice cuál es: "Samsung SSD T7 MU-PC1T0" → "Samsung SSD T7"; "Logitech G502 Hero" se queda igual. */
+export function sinNumeroDeParte(corta) {
+  let antes = 0;
+  return corta
+    .split(' ')
+    .filter((p) => {
+      const clave = limpiar(p);
+      const deParte = antes >= 3 && /[a-z]/.test(clave) && analizar(p).modelos.some((m) => m.length >= 5);
+      if (!TIPOS.has(clave) && !RELLENO.has(clave)) antes++;
+      return !deParte;
+    })
+    .join(' ');
+}
+
+/** ¿El nombre trae un número que distingue el modelo ("Flip 6", "R7000")? "Netgear Nighthawk AC2300" no. */
+export const traeNumero = (nombre) => {
+  const { modelos, propias } = analizar(nombre);
+  return modelos.length > 0 || propias.some((p) => /\d/.test(p));
+};
+
+// Lo buscado es una consola si solo dice eso: ni "Control Xbox One" ni "Mario Kart Nintendo Switch".
+const DE_CONSOLA = palabras('consola console videoconsola digital portatil portable gaming');
+const CONSOLA =
+  /^(?:(?:sony|microsoft|sega|valve) )?(?:(?:nintendo )?(?:switch(?: (?:2|oled|lite|v[12]))*|wii(?: (?:u|mini))?|(?:new )?(?:nintendo )?[23]ds(?: (?:xl|ll))?|ds(?:i|lite)?(?: (?:lite|xl))?|gamecube|n64|s?nes|game ?boy(?: (?:pocket|color|advance|sp))*)|super nintendo|(?:ps1|psdos2|ps[345])(?: (?:slim|pro|fat|disc|disco))*|psp(?: (?:go|\d{4}))?|(?:ps|playstation) vita(?: slim)?|xbox(?: (?:360|one|series|x|s|e|slim|elite))*|genesis|dreamcast|steam deck(?: (?:oled|lcd))?)$/;
+
+/** ¿Lo que se busca es una consola, y no un juego, un control u otra cosa para ella? */
+export const esConsola = (consulta) =>
+  CONSOLA.test(
+    limpiar(String(consulta ?? '').replace(DICE_COLOR, ' '))
+      .split(' ')
+      .filter((p) => !DE_CONSOLA.has(p) && !RELLENO.has(p) && !UNIDAD.test(p) && !ANIO.test(p))
+      .join(' '),
+  );
+
+const ANTES_DE_CONSOLA = palabras(`nintendo sony microsoft sega valve playstation videojuegos juegos-de-video reacondicionado reacondicionada
+  refurbished renewed seminuevo seminueva semi oficial official genuine authentic autentico autentica paquete bundle system sistema increible`);
+// "Mario Kart 8 Deluxe - Nintendo Switch": el nombre de la consola va después del nombre del juego.
+function esJuego(t) {
+  if (/\b(consolas?|consoles?|videoconsola|konsolen?|system|sistema)\b/.test(t)) return false;
+  const donde = t.search(/(?<![a-z0-9])(?:nintendo|switch|wii|[23]ds|gamecube|n64|ps[1345]|psdos2|psp|playstation|xbox|sony|microsoft|sega|steam)(?![a-z0-9])/);
+  const antes = t.slice(0, Math.max(0, donde)).split(' ');
+  return antes.some((p) => /^[a-z]{3,}$/.test(p) && !TIPOS.has(p) && !RELLENO.has(p) && !ANTES_DE_CONSOLA.has(p));
+}
+
+const capacidades = (t) => t.match(/(?<![a-z0-9])\d+(?:gb|tb)(?![a-z0-9])/g) ?? [];
+const otraCapacidad = (a, b) => a.length > 0 && b.length > 0 && !a.some((c) => b.includes(c));
+
+// Lo que se cuenta, no una versión: "Nintendo Switch 2 controles", "Crosley Cruiser 3 velocidades".
+const SE_CUENTA =
+  'controles|controllers?|mandos?|joy|juegos?|games?|accesorios|unidades|piezas|pzas?|pcs|pack|pares|pairs?|x|in|en|de|of|way|vias|puertos?|ports?|botones|buttons?|velocidades|speeds?|cables?|baterias?|batteries|bocinas|speakers|altavoces|antenas|antennas|usb|canales|channels?|anos|years?|meses|months?|dias|days?|veces|times';
+const LETRAS = 'nano|x|s|se|sl|fe|xl|air';
+// Del 10 en adelante solo con "Series" o "generación": "Switch 1.1" queda como 11 y es la misma.
+const OTRO = `(?:[2-9]|series? (?:[2-9]|1\\d))(?![a-z0-9])(?! (?:${SE_CUENTA})\\b)|(?!x \\d+(?![a-z0-9]))(?:${LETRAS})(?![a-z0-9])`;
+
+export const OTRA_VERSION = 'Es otra versión';
+
 /** Regresa una función: título → por qué no cuenta (o null si es el modelo buscado). */
 export function comparador(consulta) {
   if (esGenerico(consulta)) return () => 'Falta el modelo';
   const { modelos, propias } = analizar(consulta);
   const buscado = limpiar(consulta);
+  const consola = esConsola(consulta);
+  const pedidas = capacidades(buscado);
   const patrones = modelos.map(patronDe);
-  const palabrasPropias = propias.map((p) => frontera(p));
+  // El número va pegado a su palabra: "Charge 5" no es "Charge 3 … x 5"; también vale "AirPods Pro … (2nd Gen)".
+  const conNumero = (p, n) => frontera(`${p}(?:[\\s-]*${n}(?![a-z0-9])|(?![a-z0-9]).*(?<![a-z0-9])${n} gen)`);
+  const partes = [];
+  propias.forEach((p, i) => {
+    if (/^\d+$/.test(p) && i > 0) partes[partes.length - 1] = conNumero(propias[i - 1], p);
+    else partes.push(frontera(p));
+  });
+  const marcaSola = propias.length >= 3 && !/^\d+$/.test(propias[1]);
+  // Un solo patrón, armado una vez: esto se corre con 100 títulos y el plan gratis da poco tiempo de cálculo.
+  const ajenas = VARIANTES.filter((v) => !frontera(v).test(buscado));
+  const otraVersion = ajenas.length ? frontera(`(?:${ajenas.join('|')})`) : null;
+  // Lo buscado no dice número: si el anuncio lo trae justo después del nombre ("Color II", "Yeti X", "One S") o dice
+  // "2ª generación", es otra versión. La primera generación sí cuenta: casi siempre es la que no lleva número.
+  const sinNumero = !modelos.length && !propias.some((p) => /\d/.test(p));
+  const otroNumero = sinNumero
+    ? new RegExp(`(?<![a-z0-9])(?:${propias.at(-1)}[\\s-]+(?:${OTRO})|(?:[2-9]|1\\d) gen(?![a-z0-9]))`)
+    : null;
 
   const esDelModelo = (t) => {
     if (patrones.length) {
@@ -88,18 +245,18 @@ export function comparador(consulta) {
       if (cual < 0) return false;
       // Un número corto ("M100") lo usan otras marcas: pide además la marca o la línea.
       const corto = modelos[cual].length <= 4 || /^\d+$/.test(modelos[cual]);
-      return !corto || !palabrasPropias.length || palabrasPropias.some((p) => p.test(t));
+      return !corto || !partes.length || partes.some((p) => p.test(t));
     }
-    const faltan = palabrasPropias.filter((p) => !p.test(t)).length;
+    const faltan = partes.filter((p) => !p.test(t)).length;
     // La marca (primera palabra) se suele omitir: "Switch OLED".
-    return !faltan || (faltan === 1 && propias.length >= 3 && !palabrasPropias[0].test(t));
+    return !faltan || (faltan === 1 && marcaSola && !partes[0].test(t));
   };
 
   return (titulo) => {
     const t = limpiar(titulo);
     if (!esDelModelo(t)) return 'Es otro modelo';
-    const variante = VARIANTES.find((v) => frontera(v).test(t) && !frontera(v).test(buscado));
-    if (variante) return 'Es otra versión';
+    if (otraVersion?.test(t) || otroNumero?.test(t) || otraCapacidad(pedidas, capacidades(t))) return OTRA_VERSION;
+    if (consola && esJuego(t)) return 'Parece un juego, no la consola';
     const limpio = sinIncluidos(titulo).trim();
     if (REFACCION.test(limpio) && !REFACCION.test(buscado)) return 'Parece accesorio o refacción';
     // "Bola para Logitech M570": es algo para ese aparato, no el aparato.
@@ -109,4 +266,73 @@ export function comparador(consulta) {
     if (LOTE.test(t) && !LOTE.test(buscado)) return 'Parece lote o paquete';
     return null;
   };
+}
+
+const SIGLAS = new Set(['oled', 'se', 'sl', 'fe', 'xl', 'x', 's']);
+const comoSeEscribe = (p) => (SIGLAS.has(p) ? p.toUpperCase() : p[0].toUpperCase() + p.slice(1));
+
+/**
+ * Las versiones que más se anuncian de lo buscado, con su nombre completo, para que Pablo elija cuál es:
+ * "Amazon Echo Dot" → "Amazon Echo Dot 3ª generación". `titulos` son los que el comparador marcó como otra versión.
+ */
+export function versionesDe(consulta, titulos) {
+  const palabrasDe = consulta.split(' ');
+  let donde = palabrasDe.findLastIndex((p) => analizar(p).orden.length);
+  const ultima = analizar(consulta).orden.at(-1);
+  if (donde < 0 || !ultima) return [];
+  while (TIPOS.has(limpiar(palabrasDe[donde + 1]))) donde++; // "Apple Magic Keyboard 2", no "Apple Magic 2 Keyboard"
+  const pedidas = capacidades(limpiar(consulta));
+  const variante = `(?:${VARIANTES.join('|')})`;
+  // "Series X/S" dice las dos: no es una versión.
+  const letra = LETRAS.split('|').includes(ultima) ? '' : `|(?:${LETRAS})(?! (?:${LETRAS})(?![a-z0-9]))`;
+  const sigue = new RegExp(`(?<![a-z0-9])${ultima}[\\s-]+(?:(?:nest|modelo|model|edicion) )?(${variante}(?: ${variante})*${letra}|[2-9])(?![a-z0-9])`);
+  const veces = new Map();
+  for (const titulo of titulos) {
+    const t = limpiar(titulo);
+    const despues = sigue.exec(t)?.[1];
+    const gen = / ([2-9]|1\d) gen /.exec(` ${t} `)?.[1];
+    // "Mini (1ª generación)" es la Mini; "Paperwhite 3 (7ª generación)" se conoce por su generación.
+    const clave = (despues && !/\d/.test(despues) ? despues : (gen ?? despues)) ?? (pedidas.length ? capacidades(t).find((c) => !pedidas.includes(c)) : null);
+    if (!clave) continue;
+    const v = veces.get(clave) ?? { anuncios: 0, gen: 0, romanos: 0 };
+    v.anuncios++;
+    if (gen) v.gen++;
+    if (/\bi{2,3}\b/i.test(titulo)) v.romanos++;
+    veces.set(clave, v);
+  }
+  const nombre = (clave, v) => {
+    if (/[gt]b$/.test(clave)) return consulta.replace(/\d+ ?[gt]b/i, clave.toUpperCase());
+    const numero = v.gen * 2 >= v.anuncios ? `${clave}ª generación` : v.romanos * 2 >= v.anuncios && clave <= 3 ? 'I'.repeat(clave) : clave;
+    return palabrasDe.toSpliced(donde + 1, 0, /^\d+$/.test(clave) ? numero : clave.split(' ').map(comoSeEscribe).join(' ')).join(' ');
+  };
+  return [...veces]
+    .filter(([, v]) => v.anuncios >= 3)
+    .sort((a, b) => b[1].anuncios - a[1].anuncios)
+    .slice(0, 4)
+    .map(([clave, v]) => ({ nombre: nombre(clave, v), anuncios: v.anuncios }));
+}
+
+const VERSIONES = new Set([...VARIANTES, ...LETRAS.split('|'), 'slim', 'digital']);
+
+/**
+ * ¿Dos nombres son el mismo artículo? Para tomar de referencia una venta propia: ante la duda, no. Al nombre más largo
+ * le puede sobrar la marca o la línea ("Nighthawk R7000"), pero nada después del modelo ("Color II", "G502 Hero").
+ * La app hace lo mismo sin internet (movil/src/datos/ventas.ts).
+ */
+export function mismoArticulo(a, b) {
+  if (normalizar(a) === normalizar(b)) return true;
+  if (otraCapacidad(capacidades(limpiar(a)), capacidades(limpiar(b)))) return false;
+  // La segunda vuelta es para "SoundLink Color negro", que trae las dos cosas.
+  return [false, true].some((conColor) => mismasPalabras(analizar(a, conColor).orden, analizar(b, conColor).orden));
+}
+
+function mismasPalabras(x, y) {
+  const [corto, largo] = x.join('').length <= y.join('').length ? [x, y] : [y, x];
+  if (corto.length < 2 && !/[a-z]\d|\d[a-z]/.test(corto.join(''))) return false;
+  let falta = corto.join('');
+  for (const p of largo) {
+    if (falta && falta.startsWith(p)) falta = falta.slice(p.length);
+    else if (!falta || VERSIONES.has(p) || !/^[a-z]{3,}$/.test(p)) return false;
+  }
+  return !falta;
 }

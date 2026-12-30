@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { BadgeCheck, Calculator, ExternalLink, Globe, History, Search, Store, TrendingDown, TrendingUp, WifiOff, X } from 'lucide-react-native';
+import { BadgeCheck, Calculator, ExternalLink, History, Search, Store, TrendingDown, TrendingUp, WifiOff, X } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,14 +10,16 @@ import { CampoPesos, Hoja } from '@/components/hoja';
 import { ElegirModelo } from '@/components/elegir-modelo';
 import { TarjetaAutenticidad, TarjetaInsight } from '@/components/ia';
 import { PantallaVacia } from '@/components/pantalla-vacia';
+import { PrecioMedio } from '@/components/precio-medio';
 import { ThemedText } from '@/components/themed-text';
-import { AvisoEjemplo, Boton, Destacado, Miniatura, Pildora, Tarjeta } from '@/components/ui';
+import { AvisoEjemplo, Boton, Destacado, Miniatura, Pildora, Tarjeta, VerAnuncio } from '@/components/ui';
 import { FUNCIONES } from '@/constants/funciones';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { SIN_ESTADO, type EstadoArticulo } from '@/datos/ajustes';
 import * as api from '@/datos/api';
 import type { CapturaApi, OfertaApi } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
-import { completarResultado, PASOS, useBusqueda, type Entrada, type Resultado as DatosResultado } from '@/datos/busqueda';
+import { completarResultado, PASOS, recordarModelo, useBusqueda, type Entrada, type Resultado as DatosResultado } from '@/datos/busqueda';
 import { precioDeReventa } from '@/datos/decision';
 import { fechaCorta, pesos } from '@/datos/formato';
 import { guardarPendiente, leerPendiente } from '@/datos/pendientes';
@@ -36,6 +38,8 @@ type Parametros = {
   objeto?: string;
   pendiente?: string;
   lote?: string;
+  /** 'vivo': se abrió desde la cámara en vivo, y al cerrar se regresa a ella. */
+  desde?: string;
 };
 
 // Buscar otro nombre sin perder las fotos ya tomadas (se guardan con el artículo si se compra).
@@ -142,12 +146,13 @@ function Falla({ error, entrada, sinConexion }: { error: string; entrada: Entrad
 
 function BarraSuperior() {
   const theme = useTheme();
+  const { desde } = useLocalSearchParams<Parametros>();
   return (
     <View style={styles.barraSuperior}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Cerrar"
-        onPress={() => router.dismissAll()}
+        onPress={() => (desde === 'vivo' ? router.back() : router.dismissAll())}
         style={({ pressed }) => [styles.cerrar, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
         <X size={IconSize.md} color={theme.texto} />
       </Pressable>
@@ -172,6 +177,7 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
   const [piden, setPiden] = useState('');
   const [verificado, setVerificado] = useState(r.verificado);
   const [eligiendo, setEligiendo] = useState(false);
+  const [estadoArticulo, setEstadoArticulo] = useState<EstadoArticulo>(SIN_ESTADO);
   const maximo = (Number(venta) || 0) - (Number(ganancia) || 0);
   const quedaria = Number(venta) > 0 && Number(piden) > 0 ? Number(venta) - Number(piden) : null;
   const fuenteVenta = reventa && String(reventa.precio) === venta ? reventa.fuente : 'Escribe en cuánto lo venderías';
@@ -181,8 +187,8 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
   // El mismo nombre solo se confirma; otro distinto recalcula los precios y se recuerda para la próxima.
   const elegirModelo = (nombre: string) => {
     setEligiendo(false);
+    if (!sonDeEjemplo) recordarModelo(r, nombre);
     if (nombre.toLowerCase() === r.nombre.toLowerCase()) return setVerificado('confirmado');
-    if (r.origen === 'ia' && !sonDeEjemplo) void api.guardarCorreccion(r.nombre, nombre);
     corregirNombre(nombre, r.foto, extra);
   };
   const leerLaEtiqueta = () => {
@@ -202,6 +208,9 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
         foto: r.foto ?? '',
         extra: extra ?? '',
         verificado: verificado ?? '',
+        condicion: estadoArticulo.condicion ?? '',
+        cargador: estadoArticulo.cargador ? '1' : '',
+        caja: estadoArticulo.caja ? '1' : '',
       },
     });
 
@@ -232,6 +241,11 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
             {verificado && (r.foto || r.origen !== 'texto') ? (
               <ThemedText type="chico" themeColor="textoSecundario">
                 {NOMBRE_VERIFICADO[verificado]}
+              </ThemedText>
+            ) : null}
+            {r.nombreLargo ? (
+              <ThemedText type="chico" themeColor="textoTenue" numberOfLines={3}>
+                {r.nombreLargo}
               </ThemedText>
             ) : null}
             {r.marca || r.lanzamiento ? (
@@ -269,7 +283,8 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
           </View>
         ) : null}
 
-        {r.alternativas.length && verificado && !soloVer && !(r.foto && r.origen === 'texto') ? (
+        {/* El código o la etiqueta ya dicen cuál es: sugerir otros solo confunde. */}
+        {r.alternativas.length && verificado === 'confirmado' && !soloVer && !(r.foto && r.origen === 'texto') ? (
           <View style={{ gap: Spacing.sm }}>
             <ThemedText type="chico" themeColor="textoSecundario">
               ¿No es? Prueba con:
@@ -300,6 +315,8 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
               : `Precios provisionales de «${r.nombre}». Se vuelven a buscar si eliges otro modelo.`}
           </ThemedText>
         ) : null}
+        {r.sinPrecios ? null : <PrecioMedio ebay={r.ebay} estado={estadoArticulo} onEstado={setEstadoArticulo} />}
+
         {r.sinPrecios ? null : (
           <View style={styles.dosColumnas}>
             <Rango titulo="Nuevo" rango={r.nuevos?.rango ?? null} fuente="Google Shopping" />
@@ -391,8 +408,6 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
         /> : null}
 
         {r.historial.length > 1 ? <SeccionHistorial historial={r.historial} /> : null}
-
-        {r.ebay ? <SeccionEbay ebay={r.ebay} /> : null}
 
         {r.nuevos ? <ListaOfertas titulo="Nuevos" ofertas={r.nuevos.ofertas} /> : null}
         {r.usados ? <ListaOfertas titulo="Usados y reacondicionados" ofertas={r.usados.ofertas} /> : null}
@@ -597,63 +612,6 @@ function SeccionHistorial({ historial }: { historial: api.PrecioVisto[] }) {
   );
 }
 
-/** Referencia internacional: aparte, abajo, y fuera de la calculadora. */
-function SeccionEbay({ ebay }: { ebay: NonNullable<DatosResultado['ebay']> }) {
-  const theme = useTheme();
-  const [abierta, setAbierta] = useState(false);
-  const cuentan = ebay.ofertas.filter((o) => !o.aviso);
-  const cerradas = cuentan.slice(0, 4);
-  const visibles = abierta ? ebay.ofertas : cerradas;
-  return (
-    <Tarjeta style={{ gap: Spacing.sm }}>
-      <View style={styles.tituloSeccion}>
-        <Globe size={IconSize.sm} color={theme.textoSecundario} />
-        <ThemedText type="cuerpoFuerte" style={{ flex: 1 }}>
-          Referencia internacional (eBay)
-        </ThemedText>
-      </View>
-      {ebay.rango ? (
-        <>
-          <ThemedText type="subtitulo">{pesos(ebay.rango.mediana)}</ThemedText>
-          <ThemedText type="chico" themeColor="textoTenue">
-            Usados, {pesos(ebay.rango.min)} – {pesos(ebay.rango.max)} · {cuentan.length} publicaciones de este modelo
-          </ThemedText>
-        </>
-      ) : (
-        <ThemedText type="chico" themeColor="textoSecundario">
-          Sin datos: {cuentan.length ? `solo ${cuentan.length} de este modelo` : 'ninguna publicación dice ser este modelo'}.
-        </ThemedText>
-      )}
-      {visibles.map((o, i) => (
-        <Pressable
-          key={`${o.link}-${i}`}
-          accessibilityRole="link"
-          accessibilityLabel={`${o.titulo}, ${pesos(o.precio)}${o.aviso ? `, ${o.aviso}` : ''}`}
-          onPress={() => Linking.openURL(o.link)}
-          style={({ pressed }) => [styles.ofertaEbay, { opacity: pressed ? 0.7 : o.aviso ? 0.55 : 1 }]}>
-          {o.imagen ? <Image source={{ uri: o.imagen }} style={styles.imagenEbay} contentFit="cover" /> : null}
-          <View style={{ flex: 1, gap: 2 }}>
-            <ThemedText type="chico" numberOfLines={2}>
-              {o.titulo}
-            </ThemedText>
-            <ThemedText type="etiqueta" themeColor="textoTenue">
-              {[o.dolares ? `${o.dolares} USD` : null, o.pais ? `desde ${o.pais}` : null, o.aviso].filter(Boolean).join(' · ')}
-            </ThemedText>
-          </View>
-          <ThemedText type="cuerpoFuerte">{pesos(o.precio)}</ThemedText>
-        </Pressable>
-      ))}
-      {ebay.ofertas.length > cerradas.length ? (
-        <Boton texto={abierta ? 'Ver menos' : textoVerTodas(ebay.ofertas.length, cuentan.length)} variante="secundario" onPress={() => setAbierta((v) => !v)} />
-      ) : null}
-      <ThemedText type="etiqueta" themeColor="textoTenue">
-        Es lo que piden en eBay, no lo que se vendió. Precio en pesos convertido por eBay
-        {ebay.tipoCambio ? ` (≈ $${ebay.tipoCambio} por dólar)` : ''}; no cuenta para la calculadora.
-      </ThemedText>
-    </Tarjeta>
-  );
-}
-
 function Rango({ titulo, rango, fuente }: { titulo: string; rango: { min: number; mediana: number; max: number } | null; fuente: string }) {
   const theme = useTheme();
   return (
@@ -735,7 +693,7 @@ function ListaOfertas({ titulo, ofertas }: { titulo: string; ofertas: OfertaApi[
         <Pressable
           key={`${o.link}-${i}`}
           accessibilityRole="link"
-          accessibilityLabel={`${o.titulo}, ${o.tienda}, ${pesos(o.precio)}${o.aviso ? `, ${o.aviso}` : ''}`}
+          accessibilityLabel={`Ver anuncio: ${o.titulo}, ${o.tienda}, ${pesos(o.precio)}${o.aviso ? `, no cuenta: ${o.aviso}` : ''}`}
           onPress={() => Linking.openURL(o.link)}
           style={({ pressed }) => [styles.oferta, { backgroundColor: theme.superficie, opacity: pressed ? 0.7 : o.aviso ? 0.55 : 1 }]}>
           {o.miniatura ? (
@@ -743,13 +701,11 @@ function ListaOfertas({ titulo, ofertas }: { titulo: string; ofertas: OfertaApi[
           ) : null}
           <View style={{ flex: 1, gap: 2 }}>
             <ThemedText numberOfLines={1}>{o.titulo}</ThemedText>
-            <View style={styles.tienda}>
-              <ThemedText type="chico" themeColor="textoTenue" numberOfLines={1} style={{ flexShrink: 1 }}>
-                {o.tienda}
-                {o.aviso ? ` · ${o.aviso}` : ''}
-              </ThemedText>
-              <ExternalLink size={14} color={theme.textoTenue} />
-            </View>
+            <ThemedText type="chico" themeColor="textoTenue" numberOfLines={1}>
+              {o.tienda}
+              {o.aviso ? ` · ${o.aviso}` : ''}
+            </ThemedText>
+            <VerAnuncio />
           </View>
           <ThemedText type="precio">{pesos(o.precio)}</ThemedText>
         </Pressable>
@@ -882,22 +838,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
-  },
-  ofertaEbay: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    minHeight: TocableMinimo,
-  },
-  imagenEbay: {
-    width: 44,
-    height: 44,
-    borderRadius: Radius.sm,
-  },
-  tienda: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.xs,
   },
   acciones: {
     flexDirection: 'row',

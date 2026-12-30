@@ -1,11 +1,16 @@
 // Worker de Revende: sirve la app (archivos de ./out) y las rutas /api.
 import { DurableObject } from 'cloudflare:workers';
+import { ajustes } from './ajustes.js';
+import { anotar } from './anotar.js';
 import { comparador, sinIncluidos } from './coincide.js';
 import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './util.js';
 import { catalogo, codigoDeBarras } from './catalogo.js';
-import { cartas } from './cartas.js';
+import { cartas, leerFotoPokemon } from './cartas.js';
+import { guiaPokemon, prepararGuia } from './guia-pokemon.js';
+import { identificarDeportiva, preciosDeportivas } from './deportivas.js';
 import { ebay } from './ebay.js';
-import { corregir, reconocer } from './reconocer.js';
+import { estado, leerCuota } from './estado.js';
+import { corregir, reconocer, soloDispositivo } from './reconocer.js';
 import { historial, esRutaHistorial, productosDelCatalogo } from './historial.js';
 const MODELO_DEFECTO = 'gemini-3-flash-preview';
 
@@ -175,7 +180,7 @@ async function analizar(request, env) {
 // ---------- /api/precios: precios de nuevo con SerpApi (Google Shopping, Mexico) ----------
 
 const CACHE_SEGUNDOS = 24 * 60 * 60;
-const VERSION_CACHE = 'precios4'; // cambia si cambia la forma de la respuesta
+const VERSION_CACHE = 'precios5'; // cambia si cambia la forma de la respuesta
 const UMBRAL_BAJO = 0.35; // menos del 35 % de la mediana: casi seguro accesorio o producto distinto
 const UMBRAL_ALTO = 2; // mas del doble de la mediana: paquete, edicion especial u otro producto
 const PALABRAS_ACCESORIO = [
@@ -254,39 +259,32 @@ function resumir(ofertas, minimo = 1) {
 }
 
 // Respuesta de error clara si SerpApi fallo; null si se puede seguir ("sin resultados" no es error).
-function errorDeSerpApi(status, datos) {
+function errorDeSerpApi(env, status, datos) {
   const errorSerp = String(datos.error || '');
-  if (status === 401 || /invalid api key/i.test(errorSerp)) {
-    return json({ ok: false, error: 'La llave de SerpApi no es válida' }, 502);
-  }
+  const fallo = (error, estado = 502) => {
+    anotar(env, 'google', error);
+    return json({ ok: false, error }, estado);
+  };
+  if (status === 401 || /invalid api key/i.test(errorSerp)) return fallo('La llave de SerpApi no es válida');
   if (status === 429 || /run out of searches|limit/i.test(errorSerp)) {
-    return json({ ok: false, error: 'Se acabaron las búsquedas de este mes (o de esta hora). Intenta más tarde.' }, 429);
+    return fallo('Se acabaron las búsquedas de este mes (o de esta hora). Intenta más tarde.', 429);
   }
-  if (errorSerp && !/hasn't returned any results/i.test(errorSerp)) {
-    return json({ ok: false, error: 'El servicio de búsqueda falló. Intenta de nuevo.', detalle: errorSerp.slice(0, 200) }, 502);
-  }
-  if (status >= 400 && !errorSerp) {
-    return json({ ok: false, error: `El servicio de búsqueda respondió ${status}` }, 502);
-  }
+  if (errorSerp && !/hasn't returned any results/i.test(errorSerp)) return fallo('El servicio de búsqueda falló. Intenta de nuevo.');
+  if (status >= 400 && !errorSerp) return fallo(`El servicio de búsqueda respondió ${status}`);
+  anotar(env, 'google');
   return null;
 }
 
-async function buscarSerpApi(consulta, env) {
-  const params = new URLSearchParams({
-    engine: 'google_shopping',
-    q: consulta,
-    gl: 'mx',
-    hl: 'es',
-    google_domain: 'google.com.mx',
-    api_key: env.SERPAPI_KEY,
-  });
-  const r = await fetch(`https://serpapi.com/search.json?${params}`);
-  let datos = {};
+async function pedirSerpApi(params, env) {
   try {
-    datos = await r.json();
-  } catch {}
-  return { status: r.status, datos };
+    const r = await fetch(`https://serpapi.com/search.json?${new URLSearchParams({ ...params, api_key: env.SERPAPI_KEY })}`, { signal: AbortSignal.timeout(40_000) });
+    return { status: r.status, datos: await r.json().catch(() => ({})) };
+  } catch {
+    return { status: 504, datos: {} };
+  }
 }
+const buscarSerpApi = (consulta, env) =>
+  pedirSerpApi({ engine: 'google_shopping', q: consulta, gl: 'mx', hl: 'es', google_domain: 'google.com.mx' }, env);
 
 async function precios(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
@@ -309,7 +307,7 @@ async function precios(request, env) {
   }
 
   const { status, datos } = await buscarSerpApi(consulta, env);
-  const fallo = errorDeSerpApi(status, datos);
+  const fallo = errorDeSerpApi(env, status, datos);
   if (fallo) return fallo;
 
   const crudos = [...(datos.shopping_results || []), ...(datos.inline_shopping_results || [])];
@@ -502,15 +500,7 @@ function preciosDeLens(d) {
     .map((m) => ({ titulo: limpiarTitulo(m.title || ''), tienda: m.source, precio: Math.round(m.price.extracted_value), link: m.link }));
 }
 
-async function buscarLens(urlImagen, env) {
-  const params = new URLSearchParams({ engine: 'google_lens', url: urlImagen, country: 'mx', hl: 'es', api_key: env.SERPAPI_KEY });
-  const r = await fetch(`https://serpapi.com/search.json?${params}`);
-  let datos = {};
-  try {
-    datos = await r.json();
-  } catch {}
-  return { status: r.status, datos };
-}
+const buscarLens = (urlImagen, env) => pedirSerpApi({ engine: 'google_lens', url: urlImagen, country: 'mx', hl: 'es' }, env);
 
 async function identificar(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
@@ -538,7 +528,7 @@ async function identificar(request, env) {
       await new Promise((listo) => setTimeout(listo, 1500));
       ({ status, datos } = await buscarLens(urlImagen, env));
     }
-    const fallo = errorDeSerpApi(status, datos);
+    const fallo = errorDeSerpApi(env, status, datos);
     if (fallo) return fallo;
 
     const candidatos = candidatosDeLens(datos);
@@ -580,21 +570,8 @@ async function cuota(request, env) {
   if (sinPermiso) return sinPermiso;
   if (!env.SERPAPI_KEY) return json({ ok: false, error: 'Falta configurar la llave de SerpApi en Cloudflare' }, 500);
 
-  const r = await fetch(`https://serpapi.com/account.json?api_key=${encodeURIComponent(env.SERPAPI_KEY)}`);
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok || typeof d.total_searches_left !== 'number') {
-    return json({ ok: false, error: 'No se pudo consultar cuántas búsquedas quedan' }, 502);
-  }
-  // Solo números: la respuesta de SerpApi trae la llave y el correo de la cuenta.
-  return json({
-    ok: true,
-    restantes: d.total_searches_left,
-    mensuales: d.searches_per_month,
-    usadas: d.this_month_usage,
-    renovacion: d.plan_renewal_date || null,
-    porHora: d.account_rate_limit_per_hour,
-    estaHora: d.this_hour_searches,
-  });
+  const c = await leerCuota(env);
+  return c ? json({ ok: true, ...c }) : json({ ok: false, error: 'No se pudo consultar cuántas búsquedas quedan' }, 502);
 }
 
 // Solo para probar la app nativa en el navegador (Expo web en local). La app en el celular no
@@ -609,8 +586,16 @@ function conCors(request, respuesta) {
   return r;
 }
 
+export { GuiaPokemon } from './guia-pokemon.js';
+
 export default {
-  async fetch(request, env) {
+  // Guía de precios Pokémon del día (ver triggers en wrangler.jsonc).
+  async scheduled(_evento, env) {
+    await prepararGuia(env);
+  },
+  async fetch(request, bindings, ctx) {
+    // `esperar`: lo que se apunta en segundo plano termina aunque ya se haya contestado (anotar.js).
+    const env = { ...bindings, esperar: (p) => ctx.waitUntil(p) };
     const url = new URL(request.url);
     if (request.headers.get('origin') === ORIGEN_EXPO_LOCAL && url.pathname.startsWith('/api/')) {
       if (request.method === 'OPTIONS') {
@@ -672,6 +657,43 @@ async function manejar(request, env, url) {
       return url.pathname === '/api/catalogo' ? await catalogo(env, url) : await codigoDeBarras(env, url);
     } catch (e) {
       return json({ ok: false, error: 'No se pudo consultar el catálogo. Intenta de nuevo.', detalle: String(e).slice(0, 200) }, 502);
+    }
+  }
+
+  // Pokémon: todas las cartas con su precio del día para guardarlas en el celular, y leer una foto con IA gratuita.
+  if (url.pathname === '/api/cartas/guia' || url.pathname === '/api/cartas/foto') {
+    try {
+      if (url.pathname === '/api/cartas/foto') return await leerFotoPokemon(request, env);
+      if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET' }, 405);
+      return (await soloDispositivo(request, env)) || (await guiaPokemon(env, url));
+    } catch (e) {
+      console.error(url.pathname, String(e));
+      return json({ ok: false, error: 'No se pudo consultar. Intenta de nuevo.' }, 502);
+    }
+  }
+
+  // Tarjetas deportivas: POST identifica por foto (IA gratuita) y GET da los precios que piden en eBay.
+  if (url.pathname === '/api/deportivas') {
+    try {
+      if (request.method === 'POST') return await identificarDeportiva(request, env);
+      if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET o POST' }, 405);
+      return (await soloDispositivo(request, env)) || (await preciosDeportivas(env, url));
+    } catch (e) {
+      console.error(url.pathname, String(e));
+      return json({ ok: false, error: 'No se pudo consultar. Intenta de nuevo.' }, 502);
+    }
+  }
+
+  // Pantallas de estado y de ajustes: solo con el código del dispositivo.
+  if (url.pathname === '/api/estado' || url.pathname === '/api/ajustes') {
+    try {
+      const sinPermiso = await soloDispositivo(request, env);
+      if (sinPermiso) return sinPermiso;
+      if (url.pathname === '/api/ajustes') return await ajustes(request, env);
+      return request.method === 'GET' ? await estado(env) : json({ ok: false, error: 'Usa GET' }, 405);
+    } catch (e) {
+      console.error(url.pathname, String(e));
+      return json({ ok: false, error: 'Error interno' }, 500);
     }
   }
 

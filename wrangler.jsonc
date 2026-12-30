@@ -26,9 +26,18 @@
   ],
   // IA de respaldo para reconocer fotos (worker/reconocer.js). Tope propio para no pasar lo gratuito.
   "ai": { "binding": "AI", "remote": true },
-  // Fotos temporales para Google Lens (lectura consistente desde cualquier región).
+  // FotoTemporal: fotos para Google Lens (lectura consistente desde cualquier región).
+  // GuiaPokemon: arma la guía de precios del día por tandas (worker/guia-pokemon.js).
   "durable_objects": {
-    "bindings": [{ "name": "FOTOS", "class_name": "FotoTemporal" }]
+    "bindings": [
+      { "name": "FOTOS", "class_name": "FotoTemporal" },
+      { "name": "GUIA", "class_name": "GuiaPokemon" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FotoTemporal"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["FotoTemporal"] },
+    { "tag": "v2", "new_sqlite_classes": ["GuiaPokemon"] }
+  ],
+  // Hora UTC. La fuente de la guía Pokémon se actualiza cerca de las 20:00.
+  "triggers": { "crons": ["45 20 * * *"] }
 }

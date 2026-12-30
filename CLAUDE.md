@@ -59,12 +59,35 @@ producción hasta que la versión web de 2.0 la reemplace.
 - Identificación (Revende 3): `/api/reconocer` y `/api/correcciones` (`worker/reconocer.js`), solo con el código del
   dispositivo. Lo que dice la IA siempre es aproximado; solo lo verificado (código, etiqueta o Pablo) entra al
   inventario. La app no opina si conviene comprar. `wrangler dev` pide sesión de Cloudflare por el binding `AI`.
-  Todo precio de referencia pasa por `comparador` (`worker/coincide.js`): si el título no dice el modelo, se marca y no cuenta.
+  Todo precio de referencia pasa por `comparador` (`worker/coincide.js`): si el título no dice el modelo, o es otra versión, generación o
+  capacidad, un juego o un accesorio, se marca y no cuenta. `mismoModelo` (`movil/src/datos/ventas.ts`) y `mismoArticulo` (`coincide.js`)
+  siguen la misma regla: si cambia una, cambia la otra. En eBay las consolas se buscan en su categoría (139971) para no traer juegos.
 - Rutas nuevas del Worker (2.0): `/api/emparejar`, `/api/operaciones/:id/fotos`, `/api/fotos/:id`
   (R2 `FOTOS_ARTICULOS`), `/api/catalogo` y `/api/codigo` (`worker/catalogo.js`), `/api/cartas`
-  (`worker/cartas.js`), `/api/ebay` (`worker/ebay.js`, referencia internacional),
+  (`worker/cartas.js`), `/api/ebay?q=&c=<código>` (`worker/ebay.js`, precio medio de usados),
   `/api/valor-inventario` (historial.js; usa la tabla `precios_vistos` que llena `/api/precios`),
   `/api/gastos` (historial.js), `/api/operaciones/:id/fotos/orden` (fotos.js), `/api/insight` y `/api/autenticidad` (IA, ocultas en la app).
+- Precio medio, ajustes y estado (Revende 3, Fase 2), solo con el código del dispositivo: `/api/ajustes` (`worker/ajustes.js`, tabla `ajustes`:
+  porcentajes por estado y `dias_cache`) y `/api/estado` (`worker/estado.js`, tabla `estado_fuentes`). Toda fuente externa nueva debe
+  apuntar si contestó o falló con `anotar(env, 'fuente', error?)` (`worker/anotar.js`) y estar en la lista `FUENTES` de `estado.js`.
+  `/api/codigo` da `busqueda`, el nombre corto con el que se buscan precios y se guarda el artículo.
+  Los anuncios de eBay se guardan máximo 6 h y se muestran con su antigüedad, sin mezclarlos con otras fuentes (lo pide su licencia).
+- Tarjetas deportivas: `/api/deportivas` (`worker/deportivas.js`): POST identifica con la IA de `reconocer.js` y GET da lo que piden en
+  eBay, siempre con el código del dispositivo. En eBay, con envío a México, una consulta en inglés casi no da resultados porque la
+  traduce: el año entre paréntesis (`(2018,2018-19)`) lo evita, y `Accept-Language: en-US` deja los títulos en inglés. Las
+  buscadas se guardan en el celular (`movil/src/datos/deportivas.ts`).
+- Cartas Pokémon: `worker/guia-pokemon.js` arma una vez al día (cron 20:45 UTC, Durable Object `GUIA`, guardada en KV) la guía de
+  precios de TCGplayer con TCGCSV; la app la baja con `/api/cartas/guia` y busca en el celular, sin conexión
+  (`movil/src/datos/guia-pokemon.ts` y `pokemon.ts`). `/api/cartas/foto` lee la carta con la IA y `/api/cartas` (TCGdex) es el respaldo.
+  TCGCSV se consulta solo desde el Worker, máximo una vez al día, con pausas y un User-Agent genérico (sin datos de Pablo ni del
+  proyecto). En pruebas, usar una copia local con `--var TCGCSV_URL:<dirección>`.
+- Cámara en vivo (Revende 3, Fase 3): `movil/src/app/en-vivo.tsx`, `datos/toma.ts` y `movil/src/vivo/` (seguimiento y lector, corren en el
+  hilo de la cámara). Una foto por toma a `/api/reconocer`, nunca video ni SerpApi. Usa `react-native-vision-camera` 5: solo existe desde el APK 6,
+  y las actualizaciones nuevas ya no llegan al APK 5.
+  - La cámara en vivo y la de siempre (expo-camera) no pueden estar abiertas a la vez: al cambiar de modo se cierra una, se espera y se abre la otra.
+  - En `motor.ts` y `lector.ts` cada función `'worklet'` va escrita después de las que usa; si no, falla solo en el celular.
+  - `react-native-vision-camera-resizer` no sirve: pide Android más nuevo que el mínimo de la app.
+  - Las correcciones de Pablo se aplican con `conCorreccion` y se guardan con `recordarModelo` (`datos/busqueda.ts`); el resultado sigue aproximado.
 - Para probar la app en local sin el código real: `npx wrangler dev --var REVENDE_DISPOSITIVO:<prueba>`.
   La búsqueda de precios en local sí gasta SerpApi real.
 
@@ -117,7 +140,7 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
   precios de nuevo. La búsqueda de publicaciones (`/sites/MLM/search`) responde 403 incluso con token
   de app o de usuario, así que no sirve para precios de usados. Claves: `ML_CLIENT_ID` y
   `ML_CLIENT_SECRET` (en `.dev.vars` en local). Detalle en `docs/PLAN-v2.md`.
-- **eBay:** solo referencia internacional (Browse API, gratis, no gasta SerpApi): usados que piden
+- **eBay:** precio medio de usados, como referencia (Browse API, gratis, no gasta SerpApi): usados que piden
   en eBay con envío a México, en pesos convertidos por eBay. Son precios de publicaciones activas, no
   ventas; se muestran aparte y nunca alimentan la calculadora. Nada de publicar en eBay.
 - **Facebook Marketplace:** nada automatizado (viola términos). Precios de usado por captura

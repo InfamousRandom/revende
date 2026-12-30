@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Layers, Package, Search } from 'lucide-react-native';
+import { Layers, Package, Search, Trophy } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 
 import { CampoBusqueda } from '@/components/campo-busqueda';
@@ -20,6 +20,7 @@ export default function Buscar() {
         />
       </View>
       <View style={styles.atajos}>
+        <Boton texto="Tarjetas deportivas" variante="secundario" Icono={Trophy} onPress={() => router.push('/deportivas')} />
         <Boton texto="Cartas Pokémon" variante="secundario" Icono={Layers} onPress={() => router.push('/cartas')} />
         <Boton texto="Ver lote" variante="secundario" Icono={Package} onPress={() => router.push('/lote')} />
       </View>
@@ -40,6 +41,7 @@ const styles = StyleSheet.create({
   },
   atajos: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: Spacing.md,
     paddingHorizontal: Spacing.lg,
     paddingTop: Spacing.md,

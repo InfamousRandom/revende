@@ -78,12 +78,16 @@ function Rutas() {
       <Stack.Protected guard={dentro}>
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="capturar" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="en-vivo" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
         <Stack.Screen name="resultado" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="articulo/[id]" />
         <Stack.Screen name="registrar" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
         <Stack.Screen name="editor" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="lote" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="cartas" options={{ presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="deportivas" options={{ presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="ajustes" />
+        <Stack.Screen name="estado" />
       </Stack.Protected>
       <Stack.Protected guard={!dentro}>
         <Stack.Screen name="emparejar" />

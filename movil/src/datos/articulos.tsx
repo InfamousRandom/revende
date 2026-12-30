@@ -16,6 +16,9 @@ export type NuevaCompra = {
   precioCompra: number;
   fechaCompra: string;
   condicion: Condicion;
+  /** null = no lo dijo. */
+  traeCargador?: boolean | null;
+  traeCaja?: boolean | null;
   lugarCompra: string | null;
   notas: string | null;
   verificadoPor: VerificadoPor;
@@ -50,6 +53,9 @@ function aplicar(a: Articulo, c: CambiosOperacion): Articulo {
   if ('canal' in c) r.canal = c.canal as Articulo['canal'];
   if ('fecha_descartado' in c) r.fechaDescartado = c.fecha_descartado;
   if ('notas' in c) r.notas = c.notas;
+  if ('condicion' in c) r.condicion = c.condicion as Articulo['condicion'];
+  if ('trae_cargador' in c) r.traeCargador = c.trae_cargador;
+  if ('trae_caja' in c) r.traeCaja = c.trae_caja;
   return r;
 }
 
@@ -135,6 +141,8 @@ export function ArticulosProvider({ children }: { children: ReactNode }) {
           marca: 'id' in d.producto ? null : d.producto.marca,
           categoria: 'id' in d.producto ? null : d.producto.categoria,
           condicion: d.condicion,
+          traeCargador: d.traeCargador ?? null,
+          traeCaja: d.traeCaja ?? null,
           precioCompra: d.precioCompra,
           fechaCompra: d.fechaCompra,
           lugarCompra: d.lugarCompra,
@@ -158,6 +166,8 @@ export function ArticulosProvider({ children }: { children: ReactNode }) {
         precio_compra: d.precioCompra,
         fecha_compra: d.fechaCompra,
         condicion: d.condicion,
+        trae_cargador: d.traeCargador ?? null,
+        trae_caja: d.traeCaja ?? null,
         lugar_compra: d.lugarCompra,
         notas: d.notas,
         verificado_por: d.verificadoPor,

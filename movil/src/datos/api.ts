@@ -6,6 +6,7 @@ import { File } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { leerCodigo } from './dispositivo';
+import type { GuiaCruda } from './pokemon';
 import type { Foto, OperacionApi, Producto, VerificadoPor } from './tipos';
 
 /** Se puede cambiar con EXPO_PUBLIC_API_URL (por ejemplo http://127.0.0.1:8787 para probar en local). */
@@ -91,6 +92,9 @@ export type CambiosOperacion = Partial<{
   fecha_descartado: string | null;
   notas: string | null;
   verificado_por: VerificadoPor;
+  /** null = no se sabe. */
+  trae_cargador: boolean | null;
+  trae_caja: boolean | null;
 }>;
 
 export function crearOperacion(datos: CambiosOperacion & { producto_id: number }) {
@@ -201,7 +205,15 @@ export function buscarCatalogo(q: string) {
 }
 
 export function buscarCodigo(codigo: string) {
-  return llamar<{ nombre: string; marca: string | null; fuente: string }>(`/api/codigo?c=${encodeURIComponent(codigo)}`);
+  return llamar<{
+    /** Como viene en el catálogo, casi siempre muy largo. */
+    nombre: string;
+    marca: string | null;
+    modelo: string | null;
+    /** Nombre corto con el que sí se encuentran precios ("JBL Flip 6"). */
+    busqueda: string;
+    fuente: string;
+  }>(`/api/codigo?c=${encodeURIComponent(codigo)}`);
 }
 
 export type IdentificacionApi = {
@@ -233,11 +245,16 @@ export type ReconocimientoApi = {
   proveedor: 'gemini' | 'respaldo';
   cache: boolean;
   /** Fotos consultadas hoy por proveedor. */
-  uso: { gemini: number; respaldo: number } | null;
+  uso: { gemini: number; 'gemini-dos': number; respaldo: number } | null;
 };
 
 /** IA gratuita: aparatos que se ven en la foto. Varias fotos del mismo artículo van en una sola consulta. */
 export async function reconocerFotos(uris: string[]) {
+  return mandarFotos<ReconocimientoApi>('/api/reconocer', uris);
+}
+
+// Las fotos van pegadas una tras otra en una sola llamada; `tamanos` dice dónde corta cada una.
+async function mandarFotos<T>(ruta: string, uris: string[]) {
   const fotos = await Promise.all(uris.map(async (u) => new Uint8Array(await bytesDeFoto(u))));
   const todas = new Uint8Array(fotos.reduce((n, f) => n + f.length, 0));
   let desde = 0;
@@ -246,7 +263,7 @@ export async function reconocerFotos(uris: string[]) {
     desde += f.length;
   }
   const tamanos = fotos.length > 1 ? `?tamanos=${fotos.map((f) => f.length).join(',')}` : '';
-  return llamar<ReconocimientoApi>(`/api/reconocer${tamanos}`, {
+  return llamar<T>(`${ruta}${tamanos}`, {
     method: 'POST',
     headers: { 'Content-Type': 'image/jpeg' },
     body: todas.buffer,
@@ -343,12 +360,76 @@ export type CartaApi = {
 };
 export type CambioApi = { usd_mxn: number; fecha: string; fuente: string } | null;
 
-/** Pokémon TCG API (precios de TCGplayer en dólares) + tipo de cambio del día. Gratis. */
+/** Todas las cartas con su precio del día. `tengo` es la fecha de la guía guardada: si es la misma no se vuelve a bajar. */
+export function bajarGuiaPokemon(tengo: string | null) {
+  return llamar<(GuiaCruda & { igual?: false }) | { igual: true; fecha: string }>(`/api/cartas/guia${tengo ? `?tengo=${encodeURIComponent(tengo)}` : ''}`);
+}
+
+/** IA gratuita: nombre en inglés y número de la carta de la foto. null si no es una carta Pokémon. */
+export function leerFotoPokemon(uri: string) {
+  return mandarFotos<{ carta: { nombre: string; numero: string; total: string; expansion: string | null } | null }>('/api/cartas/foto', [uri]);
+}
+
+/** Respaldo mientras no hay guía en el celular: TCGdex (precios de TCGplayer en dólares) + tipo de cambio. Gratis. */
 export function buscarCartas(nombre: string, numero: string) {
   const p = new URLSearchParams();
   if (nombre) p.set('nombre', nombre);
   if (numero) p.set('numero', numero);
   return llamar<{ cartas: CartaApi[]; cambio: CambioApi; fuente: string }>(`/api/cartas?${p}`);
+}
+
+// ---------- Tarjetas deportivas ----------
+
+export type TarjetaDeportiva = {
+  jugador: string;
+  equipo?: string;
+  deporte?: string;
+  /** "2022" o temporada "2019-20". */
+  anio: string;
+  coleccion: string;
+  numero: string;
+  autografo: boolean;
+  reliquia: boolean;
+  novato?: boolean;
+  /** "PSA 10", o null si está suelta (sin calificar). */
+  nota: string | null;
+  /** Color o acabado, escrito igual que en los precios; '' es la normal. */
+  version: string;
+};
+export type OfertaDeportiva = {
+  titulo: string;
+  precio: number;
+  dolares: number | null;
+  envio: number | null;
+  pais: string | null;
+  link: string;
+  imagen: string | null;
+  version: string;
+  nota: string | null;
+  /** Por qué no cuenta (otro número, lote, otra colección…); null si cuenta. */
+  aviso: string | null;
+};
+export type GrupoDeportiva = { version: string; nota: string | null; n: number; rango: { min: number; mediana: number; max: number } | null };
+export type PreciosDeportiva = {
+  versiones: { nombre: string; n: number }[];
+  grupos: GrupoDeportiva[];
+  ofertas: OfertaDeportiva[];
+  tipoCambio: number | null;
+  fuente: string;
+  fecha: string;
+};
+
+/** IA gratuita: qué tarjeta es, por sus fotos (frente y reverso). null si no es una tarjeta deportiva. */
+export function identificarDeportiva(uris: string[]) {
+  return mandarFotos<{ tarjeta: TarjetaDeportiva | null }>('/api/deportivas', uris);
+}
+
+/** Lo que piden hoy en eBay, separado por versión y calificación. Gratis: no gasta SerpApi. */
+export function preciosDeportiva(t: TarjetaDeportiva) {
+  const p = new URLSearchParams({ jugador: t.jugador, anio: t.anio, coleccion: t.coleccion, numero: t.numero });
+  if (t.autografo) p.set('autografo', '1');
+  if (t.reliquia) p.set('reliquia', '1');
+  return llamar<PreciosDeportiva>(`/api/deportivas?${p}`);
 }
 
 // ---------- IA (Fase V8, oculta con FUNCIONES) ----------
@@ -374,12 +455,23 @@ export async function revisarAutenticidad(uri: string) {
   });
 }
 
-// ---------- eBay (referencia internacional) ----------
+// ---------- eBay (precio medio de usados) ----------
 
 export type EbayApi = {
   total: number;
+  /** Mediana de los que cuentan; null si son menos de 3. */
   rango: { min: number; mediana: number; max: number } | null;
+  /** Anuncios que sí son este artículo y tienen un precio normal. */
+  cuentan: number;
+  /** Las versiones que más se anuncian con ese nombre ("… 3ª generación"), para elegir cuál es. */
+  versiones?: { nombre: string; anuncios: number }[];
   tipoCambio: number | null;
+  /** Cuándo se consultó eBay. */
+  fecha: string;
+  /** Se encontraron por el código de barras, no por el nombre. */
+  porCodigo?: boolean;
+  /** eBay no contestó: es el último precio medio guardado, sin sus anuncios. */
+  guardado?: boolean;
   ofertas: {
     titulo: string;
     precio: number;
@@ -393,7 +485,53 @@ export type EbayApi = {
   fuente: string;
 };
 
-/** Usados en eBay con envío a México, en pesos (convertidos por eBay). Gratis. */
-export function buscarEbay(q: string) {
-  return llamar<EbayApi>(`/api/ebay?q=${encodeURIComponent(q)}`);
+/** Usados en eBay con envío a México, en pesos (convertidos por eBay). Con código busca primero el artículo exacto. Gratis. */
+export function buscarEbay(q: string, codigo?: string | null) {
+  return llamar<EbayApi>(`/api/ebay?q=${encodeURIComponent(q)}${codigo ? `&c=${encodeURIComponent(codigo)}` : ''}`);
+}
+
+// ---------- Ajustes y estado ----------
+
+export type AjustesApi = {
+  /** Cuánto cambia el precio medio según el estado, en %. */
+  porcentaje_sellado: number;
+  porcentaje_como_nuevo: number;
+  porcentaje_usado_bueno: number;
+  porcentaje_con_detalles: number;
+  porcentaje_cargador: number;
+  porcentaje_caja: number;
+  /** Días que sirve el último precio medio si eBay no contesta. */
+  dias_cache: number;
+  /** Cámara en vivo: 1 = toma la foto sola, 0 = solo con el botón. */
+  captura_automatica: number;
+};
+
+export function leerAjustes() {
+  return llamar<{ ajustes: AjustesApi }>('/api/ajustes');
+}
+
+export function guardarAjustes(cambios: Partial<AjustesApi>) {
+  return llamar<{ ajustes: AjustesApi }>('/api/ajustes', conJson('PATCH', cambios));
+}
+
+export type FuenteApi = {
+  id: string;
+  nombre: string;
+  uso: string;
+  situacion: 'bien' | 'falla' | 'sin-uso' | 'sin-llave';
+  /** Última vez que contestó bien y última que falló. */
+  bien: string | null;
+  falla: string | null;
+  error: string | null;
+};
+export type EstadoApi = {
+  fuentes: FuenteApi[];
+  busquedas: { restantes: number; mensuales: number; usadas: number; renovacion: string | null } | null;
+  ia: { fotosHoy: number; respaldoHoy: number; respaldoPorcentaje: number } | null;
+  guia: { fecha: string; cartas: number } | null;
+};
+
+/** Qué fuente, IA o tarea falló y cuándo, y cuánto queda de lo que tiene límite. No gasta consultas. */
+export function leerEstado() {
+  return llamar<EstadoApi>('/api/estado');
 }

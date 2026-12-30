@@ -8,7 +8,7 @@ import * as api from './api';
 import { hoy, useArticulos } from './articulos';
 import { diasEntre } from './formato';
 import { estadoDe, type Articulo, type Condicion } from './tipos';
-import { NOMBRE_CONDICION } from './tipos';
+import { NOMBRE_CONDICION, loQueTrae } from './tipos';
 
 const sinVender = (a: Articulo) => ['inventario', 'publicado'].includes(estadoDe(a));
 
@@ -77,10 +77,12 @@ export function useValorInventario(): Map<number, ValorHoy> {
 /** Texto inicial del anuncio; Pablo lo edita antes de compartir. Las notas son privadas y no se incluyen. */
 export function borradorAnuncio(a: Articulo, precio: number | null): { titulo: string; descripcion: string } {
   const condicion = a.condicion ? NOMBRE_CONDICION[a.condicion as Condicion] : null;
+  const trae = loQueTrae(a);
   const titulo = [a.nombre, condicion].filter(Boolean).join(' · ');
   const descripcion = [
     `${a.nombre}${a.marca && !a.nombre.toLowerCase().includes(a.marca.toLowerCase()) ? ` (${a.marca})` : ''}.`,
     condicion ? `Condición: ${condicion.toLowerCase()}.` : null,
+    trae ? `${trae}.` : null,
     precio ? `Precio: $${precio.toLocaleString('es-MX')}.` : null,
     'Entrega en persona. Pregunta sin compromiso.',
   ]

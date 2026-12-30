@@ -25,3 +25,29 @@ export function mesDe(fecha: string): string {
 export function diasEntre(desde: string, hasta: string): number {
   return Math.round((Date.parse(hasta) - Date.parse(desde)) / 86_400_000);
 }
+
+const FECHA_HORA = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+/** Momento ISO → "30 dic, 2:05 p.m." en la hora del celular. */
+export function fechaYHora(iso: string): string {
+  return FECHA_HORA.format(new Date(iso));
+}
+
+/** Momento ISO → "hace 3 h", "hace 2 días". */
+export function haceCuanto(iso: string): string {
+  const minutos = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
+  if (minutos < 2) return 'hace un momento';
+  if (minutos < 60) return `hace ${minutos} min`;
+  const horas = Math.floor(minutos / 60);
+  if (horas < 24) return `hace ${horas} h`;
+  const dias = Math.floor(horas / 24);
+  return dias === 1 ? 'hace 1 día' : `hace ${dias} días`;
+}
+
+/** Para comparar textos: minúsculas, sin acentos ni signos. */
+export const normal = (t: string) =>
+  t
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();

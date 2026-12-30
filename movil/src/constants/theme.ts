@@ -16,6 +16,8 @@ export const Colors = {
     textoTenue: '#5F6880',
     primario: '#1F5EFF',
     sobrePrimario: '#FFFFFF',
+    /** Texto que se toca; el azul principal no se lee bien sobre fondo oscuro. */
+    enlace: '#1F5EFF',
     dinero: '#047857',
     sobreDinero: '#FFFFFF',
     destacado: '#C6EE1F',
@@ -33,6 +35,7 @@ export const Colors = {
     textoTenue: '#7A859C',
     primario: '#1F5EFF',
     sobrePrimario: '#FFFFFF',
+    enlace: '#8FB1FF',
     dinero: '#34D399',
     sobreDinero: '#052E1C',
     destacado: '#D4F53C',

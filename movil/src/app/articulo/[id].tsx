@@ -7,6 +7,7 @@ import {
   Camera,
   ChevronLeft,
   CircleCheck,
+  ClipboardCheck,
   Clock,
   EllipsisVertical,
   Megaphone,
@@ -23,10 +24,12 @@ import { ActivityIndicator, Pressable, ScrollView, Share, StyleSheet, TextInput,
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { FotosOrdenables } from '@/components/fotos-ordenables';
+import { ElegirEstado } from '@/components/estado-articulo';
 import { CampoPesos, Hoja, OpcionMenu } from '@/components/hoja';
 import { ThemedText } from '@/components/themed-text';
 import { AvisoEjemplo, Boton, EtiquetaEstado, Miniatura, Pildora, Tarjeta } from '@/components/ui';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { SIN_ESTADO, type EstadoArticulo } from '@/datos/ajustes';
 import * as api from '@/datos/api';
 import { hoy, useArticulo, useArticulos } from '@/datos/articulos';
 import { useEmparejado } from '@/datos/emparejado';
@@ -39,13 +42,14 @@ import {
   NOMBRE_CONDICION,
   estadoDe,
   gananciaDe,
+  loQueTrae,
   nombreCategoria,
   type Canal,
   type Foto,
 } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
-type HojaAbierta = null | 'publicar' | 'vender' | 'menu' | 'borrar' | 'agregarFoto' | 'anuncio' | { foto: Foto };
+type HojaAbierta = null | 'publicar' | 'vender' | 'menu' | 'estado' | 'borrar' | 'agregarFoto' | 'anuncio' | { foto: Foto };
 const CANALES: Canal[] = ['en_persona', 'marketplace', 'otro'];
 
 export default function FichaArticulo() {
@@ -64,6 +68,7 @@ export default function FichaArticulo() {
   const [subiendo, setSubiendo] = useState(false);
   const [anuncio, setAnuncio] = useState({ titulo: '', descripcion: '' });
   const [copiado, setCopiado] = useState(false);
+  const [comoEsta, setComoEsta] = useState<EstadoArticulo>(SIN_ESTADO);
 
   useEffect(() => {
     if (sonDeEjemplo || !articulo) return;
@@ -142,6 +147,17 @@ export default function FichaArticulo() {
     setPrecio(articulo.precioPublicado ? String(articulo.precioPublicado) : '');
     setHoja('publicar');
   };
+  const abrirEstado = () => {
+    setComoEsta({ condicion: articulo.condicion, cargador: articulo.traeCargador === true, caja: articulo.traeCaja === true });
+    setHoja('estado');
+  };
+  const guardarEstado = () =>
+    guardar({
+      condicion: comoEsta.condicion,
+      // Al quitarlo aquí ya se sabe que no lo trae; si nunca se marcó, sigue sin saberse.
+      trae_cargador: comoEsta.cargador || (articulo.traeCargador == null ? null : false),
+      trae_caja: comoEsta.caja || (articulo.traeCaja == null ? null : false),
+    });
   const abrirVender = () => {
     setPrecio(articulo.precioPublicado ? String(articulo.precioPublicado) : '');
     setCanal('en_persona');
@@ -242,7 +258,7 @@ export default function FichaArticulo() {
             {articulo.nombre}
           </ThemedText>
           <ThemedText themeColor="textoSecundario">
-            {[articulo.marca, nombreCategoria(articulo.categoria), articulo.condicion && NOMBRE_CONDICION[articulo.condicion]]
+            {[articulo.marca, nombreCategoria(articulo.categoria), articulo.condicion && NOMBRE_CONDICION[articulo.condicion], loQueTrae(articulo)]
               .filter(Boolean)
               .join(' · ')}
           </ThemedText>
@@ -404,7 +420,14 @@ export default function FichaArticulo() {
         )}
       </Hoja>
 
+      <Hoja visible={hoja === 'estado'} titulo="Estado del artículo" onCerrar={cerrar}>
+        <ElegirEstado titulo="¿Cómo está?" valor={comoEsta} onCambio={setComoEsta} />
+        <ErrorHoja error={error} />
+        <Boton texto={guardando ? 'Guardando…' : 'Guardar'} onPress={guardarEstado} />
+      </Hoja>
+
       <Hoja visible={hoja === 'menu'} titulo="Opciones" onCerrar={cerrar}>
+        <OpcionMenu texto="Cambiar el estado y lo que trae" Icono={ClipboardCheck} onPress={abrirEstado} />
         {estado === 'publicado' ? (
           <OpcionMenu texto="Quitar de publicado" Icono={RotateCcw} onPress={() => guardar({ precio_publicado: null, fecha_publicado: null })} />
         ) : null}

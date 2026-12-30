@@ -15,7 +15,7 @@ import * as api from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
 import { precioDeReventa, repartirLote } from '@/datos/decision';
 import { prepararParaGuardar } from '@/datos/escaneo';
-import { buscar, buscarEjemplo } from '@/datos/busqueda';
+import { buscar, buscarEjemplo, recordarModelo } from '@/datos/busqueda';
 import { pesos } from '@/datos/formato';
 import { actualizarElemento, busquedasEstimadas, quitarDelLote, useLote, vaciarLote, type ElementoLote } from '@/datos/lote';
 import { useTheme } from '@/hooks/use-theme';
@@ -81,10 +81,10 @@ export default function Lote() {
     setPorConfirmar(null);
     if (!e?.resultado) return;
     const antes = e.resultado;
+    if (!sonDeEjemplo) recordarModelo(antes, nombre);
     if (nombre.toLowerCase() === antes.nombre.toLowerCase()) {
       return actualizarElemento(e.id, { resultado: { ...antes, verificado: 'confirmado' } });
     }
-    if (antes.origen === 'ia' && !sonDeEjemplo) void api.guardarCorreccion(antes.nombre, nombre);
     actualizarElemento(e.id, { estado: 'buscando' });
     try {
       const entrada = { tipo: 'texto', consulta: nombre } as const;
@@ -298,53 +298,55 @@ function FilaLote({ e, onConfirmar }: { e: ElementoLote; onConfirmar: () => void
   const r = e.resultado;
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={r ? `${r.nombre}, ${r.verificado ? 'ver detalle' : 'confirmar el modelo'}` : 'Artículo del lote'}
-      disabled={!r}
-      onPress={() => (r?.verificado ? router.push({ pathname: '/resultado', params: { lote: e.id } }) : onConfirmar())}
-      style={({ pressed }) => [styles.fila, { backgroundColor: theme.superficie, opacity: pressed ? 0.75 : 1 }]}>
-      {e.entrada.tipo === 'foto' ? (
-        <Image source={{ uri: e.entrada.uri }} style={styles.miniatura} contentFit="cover" />
-      ) : (
-        <View style={[styles.miniatura, styles.codigo, { backgroundColor: theme.superficieAlta }]}>
-          <Barcode size={IconSize.md} color={theme.textoSecundario} />
-        </View>
-      )}
-      <View style={{ flex: 1, gap: 2 }}>
-        <ThemedText type="cuerpoFuerte" numberOfLines={2}>
-          {r?.nombre ?? (e.entrada.tipo === 'codigo' ? `Código ${e.entrada.codigo}` : 'Foto')}
-        </ThemedText>
-        {e.estado === 'listo' && r && !r.verificado ? (
-          <>
-            <Destacado texto="APROXIMADO" />
-            <ThemedText type="chico" themeColor="textoSecundario">
-              Toca para confirmar el modelo
-            </ThemedText>
-          </>
-        ) : null}
-        {e.estado === 'listo' ? (
-          <ThemedText type="chico" themeColor="textoTenue">
-            {v ? `Reventa ${pesos(v.precio)} · ${v.fuente}` : 'Sin precio de usado'}
-          </ThemedText>
-        ) : e.estado === 'error' ? (
-          <ThemedText type="chico" style={{ color: theme.peligro }}>
-            {e.error}
-          </ThemedText>
+    <View style={[styles.fila, { backgroundColor: theme.superficie }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={r ? `${r.nombre}, ${r.verificado ? 'ver detalle' : 'confirmar el modelo'}` : undefined}
+        disabled={!r}
+        onPress={() => (r?.verificado ? router.push({ pathname: '/resultado', params: { lote: e.id } }) : onConfirmar())}
+        style={({ pressed }) => [styles.filaDatos, { opacity: pressed ? 0.75 : 1 }]}>
+        {e.entrada.tipo === 'foto' ? (
+          <Image source={{ uri: e.entrada.uri }} style={styles.miniatura} contentFit="cover" />
         ) : (
-          <ThemedText type="chico" themeColor="textoTenue">
-            {e.estado === 'buscando' ? 'Buscando…' : 'Pendiente'}
-          </ThemedText>
+          <View style={[styles.miniatura, styles.codigo, { backgroundColor: theme.superficieAlta }]}>
+            <Barcode size={IconSize.md} color={theme.textoSecundario} />
+          </View>
         )}
-      </View>
-      {e.estado === 'buscando' ? <ActivityIndicator color={theme.primario} /> : null}
-      {r ? <ChevronRight size={IconSize.sm} color={theme.textoTenue} /> : null}
+        <View style={{ flex: 1, gap: 2 }}>
+          <ThemedText type="cuerpoFuerte" numberOfLines={2}>
+            {r?.nombre ?? (e.entrada.tipo === 'codigo' ? `Código ${e.entrada.codigo}` : 'Foto')}
+          </ThemedText>
+          {e.estado === 'listo' && r && !r.verificado ? (
+            <>
+              <Destacado texto="APROXIMADO" />
+              <ThemedText type="chico" themeColor="textoSecundario">
+                Toca para confirmar el modelo
+              </ThemedText>
+            </>
+          ) : null}
+          {e.estado === 'listo' ? (
+            <ThemedText type="chico" themeColor="textoTenue">
+              {v ? `Reventa ${pesos(v.precio)} · ${v.fuente}` : 'Sin precio de usado'}
+            </ThemedText>
+          ) : e.estado === 'error' ? (
+            <ThemedText type="chico" style={{ color: theme.peligro }}>
+              {e.error}
+            </ThemedText>
+          ) : (
+            <ThemedText type="chico" themeColor="textoTenue">
+              {e.estado === 'buscando' ? 'Buscando…' : 'Pendiente'}
+            </ThemedText>
+          )}
+        </View>
+        {e.estado === 'buscando' ? <ActivityIndicator color={theme.primario} /> : null}
+        {r ? <ChevronRight size={IconSize.sm} color={theme.textoTenue} /> : null}
+      </Pressable>
       {e.estado === 'pendiente' || e.estado === 'error' ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Quitar del lote" hitSlop={8} onPress={() => quitarDelLote(e.id)}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Quitar del lote" onPress={() => quitarDelLote(e.id)} style={styles.quitar}>
           <Trash2 size={IconSize.sm} color={theme.textoTenue} />
         </Pressable>
       ) : null}
-    </Pressable>
+    </View>
   );
 }
 
@@ -387,10 +389,21 @@ const styles = StyleSheet.create({
   fila: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.md,
     borderRadius: Radius.md,
+  },
+  filaDatos: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.md,
     padding: Spacing.md,
     minHeight: 72,
+  },
+  quitar: {
+    width: TocableMinimo,
+    height: TocableMinimo,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   miniatura: {
     width: 52,

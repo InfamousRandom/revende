@@ -4,18 +4,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ElegirEstado } from '@/components/estado-articulo';
 import { CampoPesos } from '@/components/hoja';
 import { ThemedText } from '@/components/themed-text';
 import { AvisoEjemplo, Boton, Pildora } from '@/components/ui';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import type { EstadoArticulo } from '@/datos/ajustes';
 import * as api from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
 import { prepararParaGuardar } from '@/datos/escaneo';
 import { pesos } from '@/datos/formato';
 import { NOMBRE_CONDICION, nombreCategoria, type Condicion, type Producto } from '@/datos/tipos';
+import { cambiarObjeto } from '@/datos/toma';
 import { useTheme } from '@/hooks/use-theme';
 
-const CONDICIONES: Condicion[] = ['sellado', 'como_nuevo', 'usado_bueno', 'con_detalles'];
 type Cuando = 'hoy' | 'ayer' | 'otra';
 
 function ayer(): string {
@@ -29,7 +31,7 @@ function ayer(): string {
  * la fecha es hoy y la condición tiene un valor por defecto.
  */
 export default function Registrar() {
-  const params = useLocalSearchParams<{ nombre?: string; marca?: string; categoria?: string; maximo?: string; precio?: string; foto?: string; extra?: string; verificado?: string }>();
+  const params = useLocalSearchParams<{ nombre?: string; marca?: string; categoria?: string; maximo?: string; precio?: string; foto?: string; extra?: string; verificado?: string; condicion?: string; cargador?: string; caja?: string; vivo?: string }>();
   const { articulos, sonDeEjemplo, registrarCompra, refrescar } = useArticulos();
   const theme = useTheme();
 
@@ -41,7 +43,12 @@ export default function Registrar() {
   const [precio, setPrecio] = useState(params.precio ?? '');
   const [cuando, setCuando] = useState<Cuando>('hoy');
   const [otraFecha, setOtraFecha] = useState(hoy());
-  const [condicion, setCondicion] = useState<Condicion>('usado_bueno');
+  // Lo que ya eligió al ver el precio.
+  const [estado, setEstado] = useState<EstadoArticulo>({
+    condicion: params.condicion && params.condicion in NOMBRE_CONDICION ? (params.condicion as Condicion) : 'usado_bueno',
+    cargador: params.cargador === '1',
+    caja: params.caja === '1',
+  });
   const [masDatos, setMasDatos] = useState(false);
   const [lugar, setLugar] = useState('');
   const [notas, setNotas] = useState('');
@@ -88,7 +95,10 @@ export default function Registrar() {
         : { nombre: nombre.trim(), marca: marca.trim() || null, categoria: categoria.trim() || null },
       precioCompra: Number(precio),
       fechaCompra: fecha,
-      condicion,
+      condicion: estado.condicion ?? 'usado_bueno',
+      // Sin marcar no quiere decir que no lo traiga: queda como que no se sabe.
+      traeCargador: estado.cargador || null,
+      traeCaja: estado.caja || null,
       lugarCompra: lugar.trim() || null,
       notas: notas.trim() || null,
       // Si aquí cambia el nombre, el modelo lo confirma Pablo y ya no el código ni la etiqueta.
@@ -112,6 +122,11 @@ export default function Registrar() {
       await refrescar(r.datos.id);
     }
     setGuardando(false);
+    // Desde la cámara en vivo se regresa a ella: puede haber más cosas por registrar.
+    if (params.vivo) {
+      cambiarObjeto(Number(params.vivo), { comprado: true });
+      return router.back();
+    }
     router.dismissAll();
     router.push({ pathname: '/articulo/[id]', params: { id: String(r.datos.id) } });
   };
@@ -217,13 +232,7 @@ export default function Registrar() {
             ) : null}
           </Campo>
 
-          <Campo etiqueta="Condición">
-            <View style={styles.pildoras}>
-              {CONDICIONES.map((c) => (
-                <Pildora key={c} texto={NOMBRE_CONDICION[c]} activa={condicion === c} onPress={() => setCondicion(c)} />
-              ))}
-            </View>
-          </Campo>
+          <ElegirEstado titulo="¿Cómo está?" valor={estado} onCambio={setEstado} />
 
           <Pressable
             accessibilityRole="button"

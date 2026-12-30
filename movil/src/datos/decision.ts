@@ -14,11 +14,11 @@ function mediana(numeros: number[]): number {
 export function precioDeReventa(r: Pick<Resultado, 'tusVentas' | 'capturas' | 'usados'>): { precio: number; fuente: string } | null {
   if (r.tusVentas) {
     const n = r.tusVentas.rango.n;
-    return { precio: r.tusVentas.rango.mediana, fuente: `Mediana de tus ${n} ${n === 1 ? 'venta' : 'ventas'}` };
+    return { precio: r.tusVentas.rango.mediana, fuente: n === 1 ? 'Tu única venta' : `Mediana de tus ${n} ventas` };
   }
   if (r.capturas.length) {
     const n = r.capturas.length;
-    return { precio: mediana(r.capturas.map((c) => c.precio)), fuente: `Mediana de ${n} ${n === 1 ? 'precio que viste' : 'precios que viste'} publicados` };
+    return { precio: mediana(r.capturas.map((c) => c.precio)), fuente: n === 1 ? 'El precio que viste publicado' : `Mediana de ${n} precios que viste publicados` };
   }
   if (r.usados?.rango) return { precio: Math.round(r.usados.rango.mediana), fuente: 'Mediana de usados en Google Shopping' };
   return null;

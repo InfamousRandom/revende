@@ -2,6 +2,7 @@
 import { Image } from 'expo-image';
 import {
   Disc3,
+  ExternalLink,
   FlaskConical,
   Footprints,
   Gamepad2,
@@ -33,7 +34,7 @@ function IconoCategoria({ categoria, size, color }: { categoria: string | null; 
   if (/tenis|zapat|calzado/.test(c)) return <Footprints {...p} />;
   if (/electr|audio|audifon|celular|telefon|computa/.test(c)) return <Headphones {...p} />;
   if (/juguet|lego|figura/.test(c)) return <ToyBrick {...p} />;
-  if (/carta|pokemon|tcg/.test(c)) return <Layers {...p} />;
+  if (/carta|tarjeta|pokemon|tcg/.test(c)) return <Layers {...p} />;
   return <Package {...p} />;
 }
 
@@ -75,11 +76,14 @@ export function Pildora({
   activa,
   onPress,
   cuenta,
+  enTarjeta = false,
 }: {
   texto: string;
   activa: boolean;
   onPress: () => void;
   cuenta?: number;
+  /** Dentro de una tarjeta se perdería: usa un fondo que sí contrasta. */
+  enTarjeta?: boolean;
 }) {
   const theme = useTheme();
 
@@ -91,7 +95,7 @@ export function Pildora({
       onPress={onPress}
       style={({ pressed }) => [
         styles.pildora,
-        { backgroundColor: activa ? theme.texto : theme.superficie, opacity: pressed ? 0.7 : 1 },
+        { backgroundColor: activa ? theme.texto : enTarjeta ? theme.superficieAlta : theme.superficie, opacity: pressed ? 0.7 : 1 },
       ]}>
       <ThemedText type="chico" style={{ color: activa ? theme.fondo : theme.texto }}>
         {texto}
@@ -138,6 +142,19 @@ export function Boton({
         {texto}
       </ThemedText>
     </Pressable>
+  );
+}
+
+/** Va en la fila de cada precio que tiene anuncio; toda la fila abre la página. */
+export function VerAnuncio() {
+  const theme = useTheme();
+  return (
+    <View style={styles.verAnuncio}>
+      <ThemedText type="chico" style={{ color: theme.enlace }}>
+        Ver anuncio
+      </ThemedText>
+      <ExternalLink size={14} color={theme.enlace} />
+    </View>
   );
 }
 
@@ -215,6 +232,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: Spacing.sm,
+  },
+  verAnuncio: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
   },
   etiqueta: {
     alignSelf: 'flex-start',

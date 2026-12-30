@@ -12,6 +12,7 @@ import * as api from './api';
 import { RESULTADO_EJEMPLO } from './ejemplo';
 import { codigoEnFoto, leerEtiqueta, reducirFoto } from './escaneo';
 import { mismaMarca, modelosEnEtiqueta, opcionEnEtiqueta, traeContrasena } from './etiqueta';
+import { normal } from './formato';
 import type { VerificadoPor } from './tipos';
 
 export type Entrada =
@@ -23,7 +24,10 @@ export type Entrada =
 type Rango = { min: number; mediana: number; max: number };
 
 export type Resultado = {
+  /** Con este nombre se buscan los precios y se guarda el artículo. */
   nombre: string;
+  /** Nombre completo del catálogo cuando se supo por código o etiqueta; null si es el mismo. */
+  nombreLargo: string | null;
   marca: string | null;
   /** Categoría según Mercado Libre, para sugerirla al registrar. */
   categoria: string | null;
@@ -32,6 +36,8 @@ export type Resultado = {
   origen: 'texto' | 'codigo' | 'etiqueta' | 'ia' | 'lens' | 'ejemplo';
   /** Cómo se confirmó el modelo; null = aproximado (solo por apariencia). */
   verificado: VerificadoPor | null;
+  /** Como lo llamó la IA, para recordar la corrección; null si el nombre no salió de ella. */
+  segunIa: string | null;
   /** El nombre es de una familia y falta elegir la versión. */
   familia: boolean;
   /** Solo se sabe qué es, no el modelo. */
@@ -55,7 +61,7 @@ export type Resultado = {
   capturas: api.CapturaApi[];
   /** Precios de búsquedas anteriores, para ver si sube o baja. */
   historial: api.PrecioVisto[];
-  /** Referencia internacional: no cuenta para la calculadora. */
+  /** Precio medio de usados: no cuenta para la calculadora. null si no se pudo consultar. */
   ebay: api.EbayApi | null;
   /** Foto reducida (para guardarla en el artículo si se compra). */
   foto: string | null;
@@ -73,7 +79,11 @@ export function completarResultado(r: Resultado): Resultado {
   const porFoto = r.origen === 'lens';
   return {
     ...r,
+    nombreLargo: r.nombreLargo ?? null,
+    // Los guardados antes no traían cuántos cuentan ni cuándo se consultó.
+    ebay: r.ebay ? { ...r.ebay, cuentan: r.ebay.cuentan ?? r.ebay.ofertas.filter((o) => !o.aviso).length, fecha: r.ebay.fecha ?? '' } : null,
     verificado: r.verificado !== undefined ? r.verificado : porFoto ? null : r.origen === 'codigo' || r.origen === 'etiqueta' ? r.origen : 'confirmado',
+    segunIa: r.segunIa !== undefined ? r.segunIa : r.origen === 'ia' ? r.nombre : null,
     familia: r.familia ?? false,
     sinModelo: r.sinModelo ?? false,
     sinPrecios: r.sinPrecios ?? false,
@@ -126,7 +136,7 @@ export function useBusqueda(entrada: Entrada, deEjemplo: boolean): Estado {
 // usa la misma respuesta: no gasta otra consulta ni cambia la lista. Con una foto más se pregunta de nuevo.
 const reconocidas = new Map<string, Awaited<ReturnType<typeof api.reconocerFotos>>>();
 
-async function reconocerUnaVez(originales: string[], reducidas: string[]) {
+export async function reconocerUnaVez(originales: string[], reducidas: string[]) {
   const original = originales.join('|');
   const antes = reconocidas.get(original);
   if (antes) return antes;
@@ -138,20 +148,63 @@ async function reconocerUnaVez(originales: string[], reducidas: string[]) {
   return r;
 }
 
+/** Lo que vio la IA, con las correcciones de Pablo ya aplicadas. */
+export type Visto = api.ObjetoReconocido & { segunIa: string };
+
+/**
+ * Si Pablo ya corrigió ese mismo nombre, se usa lo que él dijo y lo de la IA queda como opción; sigue siendo aproximado.
+ * No con una familia o sin modelo (ahí le toca elegir) ni si la IA leyó el número en la etiqueta.
+ */
+export function conCorreccion(visto: api.ObjetoReconocido): Visto {
+  const seSabe = !visto.familia && !visto.sinModelo && !visto.numeros.length;
+  return { ...visto, segunIa: visto.nombre, nombre: (seSabe && visto.corregidos[0]) || visto.nombre };
+}
+
+/** Recuerda qué era en realidad, y también si la corrección de antes volvió a servir o esta vez la IA tenía razón. */
+export function recordarModelo({ nombre, segunIa }: { nombre: string; segunIa: string | null }, elegido: string) {
+  const dijo = segunIa?.toLowerCase();
+  if (dijo && (elegido.toLowerCase() !== dijo || nombre.toLowerCase() !== dijo)) void api.guardarCorreccion(segunIa!, elegido);
+}
+
 // Primero lo leído en la etiqueta y lo ya corregido antes; luego lo que propone la IA.
-function opcionesDe(visto: api.ObjetoReconocido, leido: string | null | undefined): Resultado['opciones'] {
+export function opcionesDe(visto: Visto, leido: string | null | undefined): Resultado['opciones'] {
   const lista = [
     ...(leido ? [{ nombre: visto.marca ? `${visto.marca} ${leido}` : leido, nota: 'Número leído en la etiqueta' }] : []),
     ...visto.corregidos.map((nombre) => ({ nombre, nota: 'Lo corregiste así antes' })),
+    { nombre: visto.segunIa, nota: 'Lo que reconoció la IA' },
     ...visto.opciones.map((nombre) => ({ nombre, nota: null })),
   ];
   const vistos = new Set([visto.nombre.toLowerCase()]);
   return lista.filter((o) => !vistos.has(o.nombre.toLowerCase()) && vistos.add(o.nombre.toLowerCase()));
 }
 
+/**
+ * ¿La etiqueta dice cuál es? Sí, si trae el número de una de las opciones de la IA, o si el catálogo tiene
+ * ese modelo completo y de la misma marca. null si no alcanza para estar seguros.
+ */
+export async function verificarConEtiqueta(
+  visto: Pick<api.ObjetoReconocido, 'nombre' | 'marca' | 'familia' | 'sinModelo' | 'opciones'> | undefined,
+  texto: string[],
+): Promise<{ nombre: string; nombreLargo: string | null; marca: string | null; catalogo: api.CatalogoApi | null } | null> {
+  const marca = visto?.marca ?? null;
+  const enEtiqueta = visto ? opcionEnEtiqueta(texto, [...(visto.familia || visto.sinModelo ? [] : [visto.nombre]), ...visto.opciones]) : null;
+  if (enEtiqueta) return { nombre: enEtiqueta, nombreLargo: null, marca, catalogo: null };
+  for (const modelo of modelosEnEtiqueta(texto)) {
+    const c = await api.buscarCatalogo(marca ? `${marca} ${modelo}` : modelo);
+    const p = c.ok ? c.datos.productos[0] : undefined;
+    if (c.ok && p?.completo && mismaMarca(p.marca, marca, texto)) {
+      // Se llama como dice la etiqueta; el nombre del catálogo es largo y a veces trae otro modelo o no trae el número.
+      return { nombre: `${marca ?? p.marca ?? ''} ${modelo}`.trim(), nombreLargo: p.nombre, marca: marca ?? p.marca, catalogo: c.datos };
+    }
+  }
+  return null;
+}
+
 /** La misma búsqueda sin pantalla (para el modo Lote). */
 export async function buscar(entrada: Entrada, avanzar: (paso: number) => void = () => {}): Promise<Resultado> {
   let nombre = '';
+  let nombreLargo: string | null = null;
+  let codigo: string | null = null;
   let origen: Resultado['origen'] = 'texto';
   const alternativas: string[] = [];
   let lens: Resultado['lens'] = [];
@@ -159,17 +212,26 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
   let catalogo: api.CatalogoApi | null = null;
   const avisos: string[] = [];
   let verificado: Resultado['verificado'] = 'confirmado';
+  let segunIa: string | null = null;
   let familia = false;
   let sinModelo = false;
   let marca: string | null = null;
   let opciones: Resultado['opciones'] = [];
   let otrosObjetos: Resultado['otrosObjetos'] = [];
 
+  // Con el nombre completo del catálogo casi no salen precios: se usa el corto y el completo queda como detalle.
+  const usarCodigo = (leido: string, visto: { nombre: string; marca: string | null; busqueda?: string }) => {
+    codigo = leido;
+    nombre = visto.busqueda || visto.nombre;
+    nombreLargo = visto.nombre.toLowerCase() === nombre.toLowerCase() ? null : visto.nombre;
+    marca = visto.marca;
+    origen = verificado = 'codigo';
+  };
+
   if (entrada.tipo === 'texto') {
     nombre = entrada.consulta;
   } else if (entrada.tipo === 'codigo') {
-    nombre = exigir(await api.buscarCodigo(entrada.codigo)).nombre;
-    origen = verificado = 'codigo';
+    usarCodigo(entrada.codigo, exigir(await api.buscarCodigo(entrada.codigo)));
     avanzar(1);
   } else {
     // Todas las fotos del artículo (máximo 5), reducidas.
@@ -180,12 +242,11 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     const objeto = entrada.objeto ?? 0;
     // 1) Código de barras en cualquiera de las fotos: gratis y exacto (es del aparato principal).
     for (const f of objeto === 0 ? fotos : []) {
-      const codigo = await codigoEnFoto(f);
-      if (!codigo) continue;
-      const r = await api.buscarCodigo(codigo);
+      const leido = await codigoEnFoto(f);
+      if (!leido) continue;
+      const r = await api.buscarCodigo(leido);
       if (r.ok) {
-        nombre = r.datos.nombre;
-        origen = verificado = 'codigo';
+        usarCodigo(leido, r.datos);
         break;
       }
     }
@@ -201,26 +262,19 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
       const seguras = fotos.map((uri, i) => ({ uri, original: originales[i], i })).filter(({ i }) => !traeContrasena(lineas[i]) && (objeto === 0 || i === 0));
       const rIa = seguras.length ? await reconocerUnaVez(seguras.map((f) => f.original), seguras.map((f) => f.uri)) : null;
       if (rIa && !rIa.ok && rIa.status === 0) throw new SinConexion();
-      const objetos = rIa?.ok ? rIa.datos.objetos : [];
+      const objetos = rIa?.ok ? rIa.datos.objetos.map(conCorreccion) : [];
       const visto = objetos[objeto] ?? objetos[0];
       marca = visto?.marca ?? null;
-      // 3) Se verifica si la etiqueta trae el número de una de las opciones, o si el catálogo tiene ese
-      //    modelo completo y de la misma marca.
-      const enEtiqueta = visto ? opcionEnEtiqueta(texto, [...(visto.familia || visto.sinModelo ? [] : [visto.nombre]), ...visto.opciones]) : null;
-      if (enEtiqueta) nombre = enEtiqueta;
-      for (const modelo of nombre ? [] : modelos) {
-        const c = await api.buscarCatalogo(marca ? `${marca} ${modelo}` : modelo);
-        const p = c.ok ? c.datos.productos[0] : undefined;
-        if (c.ok && p?.completo && mismaMarca(p.marca, marca, texto)) {
-          catalogo = c.datos;
-          nombre = p.nombre;
-          break;
-        }
+      // 3) Lo que diga la etiqueta manda.
+      const enEtiqueta = await verificarConEtiqueta(visto, texto);
+      if (enEtiqueta) {
+        ({ nombre, nombreLargo, marca, catalogo } = enEtiqueta);
+        origen = verificado = 'etiqueta';
       }
-      if (nombre) origen = verificado = 'etiqueta';
       if (visto) {
         if (!nombre) {
           nombre = visto.nombre;
+          segunIa = visto.segunIa;
           origen = 'ia';
           familia = visto.familia;
           sinModelo = visto.sinModelo;
@@ -246,7 +300,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
   // aparatos: se buscan hasta que Pablo elija cuál es. Así tampoco se gasta una búsqueda.
   if (!verificado && (familia || sinModelo)) {
     return {
-      nombre, marca, categoria: null, lanzamiento: null, origen, verificado, familia, sinModelo, sinPrecios: true, opciones, otrosObjetos,
+      nombre, nombreLargo, marca, categoria: null, lanzamiento: null, origen, verificado, segunIa, familia, sinModelo, sinPrecios: true, opciones, otrosObjetos,
       alternativas: [], nuevos: null, usados: null, mercadoLibre: null, lens, tusVentas: null, producto: null, capturas: [], historial: [], ebay: null, foto, avisos,
     };
   }
@@ -254,7 +308,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
   const [rPrecios, rCatalogo, rEbay] = await Promise.all([
     api.buscarPrecios(nombre),
     catalogo ? Promise.resolve(null) : api.buscarCatalogo(nombre),
-    api.buscarEbay(nombre),
+    api.buscarEbay(nombre, codigo),
   ]);
   if (rCatalogo?.ok) catalogo = rCatalogo.datos;
   if (!rPrecios.ok && rPrecios.status === 0) throw new SinConexion();
@@ -263,19 +317,26 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
   const rRef = await api.buscarReferencias(nombre, precioNuevo ? Math.round(precioNuevo) : undefined);
 
   const principal = catalogo?.productos.find((p) => p.completo) ?? null;
+  // Buscando "JBL Flip 6" no sirve sugerir el "JBL Flip 3": solo los que traen los mismos números.
+  const conNumero = normal(nombre).split(' ').filter((t) => /\d/.test(t));
+  const mismosNumeros = (otro: string) => conNumero.every((n) => normal(otro).split(' ').includes(n));
+  // "Echo Dot" también se vende como "Echo Dot 3ª generación", con otro precio.
+  for (const v of (rEbay.ok && rEbay.datos.versiones) || []) if (!alternativas.includes(v.nombre)) alternativas.push(v.nombre);
   for (const p of catalogo?.productos ?? []) {
-    if (p !== principal && !alternativas.includes(p.nombre) && alternativas.length < 5) alternativas.push(p.nombre);
+    if (p !== principal && mismosNumeros(p.nombre) && !alternativas.includes(p.nombre) && alternativas.length < 5) alternativas.push(p.nombre);
   }
   const ventas = rRef.ok ? rRef.datos.resumen?.ventas : null;
 
   return {
     nombre,
+    nombreLargo,
     marca: principal?.marca ?? marca,
     categoria: catalogo?.categoria ?? null,
     // Si el principal no trae año, el de otra variante del mismo producto (mismo nombre completo).
     lanzamiento: principal?.lanzamiento ?? catalogo?.productos.find((p) => p.completo && p.lanzamiento)?.lanzamiento ?? null,
     origen,
     verificado,
+    segunIa,
     familia,
     sinModelo,
     sinPrecios: false,
@@ -290,7 +351,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     producto: rRef.ok ? rRef.datos.producto : null,
     capturas: rRef.ok ? (rRef.datos.capturas ?? []) : [],
     historial: rPrecios.ok ? (rPrecios.datos.historial ?? []) : [],
-    ebay: rEbay.ok && rEbay.datos.ofertas.length ? rEbay.datos : null,
+    ebay: rEbay.ok ? rEbay.datos : null,
     foto,
     avisos,
   };
@@ -308,11 +369,13 @@ export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) =>
   const oferta = (o: (typeof r.ofertas)[number]): api.OfertaApi => ({ ...o, condicion: o.usado ? 'Usado' : 'Nuevo', miniatura: null });
   return {
     nombre: entrada.tipo === 'texto' ? entrada.consulta : r.nombre,
+    nombreLargo: null,
     marca: r.marca,
     categoria: r.categoria,
     lanzamiento: r.lanzamiento ?? null,
     origen: 'ejemplo',
     verificado: entrada.tipo === 'foto' ? null : entrada.tipo === 'codigo' ? 'codigo' : 'confirmado',
+    segunIa: null,
     familia: false,
     sinModelo: false,
     sinPrecios: false,
@@ -333,7 +396,24 @@ export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) =>
       { fecha: '2026-10-20', nuevo: 4499, usado: 3150 },
       { fecha: '2026-09-18', nuevo: 4699, usado: 3300 },
     ],
-    ebay: null,
+    ebay: {
+      total: 4,
+      rango: { min: 2700, mediana: 2950, max: 3300 },
+      cuentan: 3,
+      tipoCambio: 19.9,
+      fecha: new Date().toISOString(),
+      fuente: 'Ejemplo',
+      ofertas: [2700, 2950, 3300, 420].map((precio, i) => ({
+        titulo: i < 3 ? `Nintendo Switch Lite de ejemplo ${i + 1}` : 'Funda de ejemplo para Switch Lite',
+        precio,
+        dolares: Math.round(precio / 19.9),
+        condicion: 'Usado',
+        pais: 'US',
+        link: 'https://example.com/ebay',
+        imagen: null,
+        ...(i < 3 ? {} : { aviso: 'Parece accesorio o refacción' }),
+      })),
+    },
     foto: entrada.tipo === 'foto' ? entrada.uri : null,
     avisos: [],
   };

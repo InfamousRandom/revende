@@ -1,6 +1,7 @@
 /** Preparar fotos para identificar: reducirlas y leer el texto de la etiqueta en el teléfono. */
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+import { ImageManipulator, SaveFormat, type ImageRef } from 'expo-image-manipulator';
 import { scanFromURLAsync } from 'expo-camera';
+import { File } from 'expo-file-system';
 import { extractTextFromImage, isSupported } from 'expo-text-extractor';
 
 /** Foto reducida a 1024 px de ancho en JPEG (Lens acepta hasta 1.5 MB; queda en ~150-300 KB). */
@@ -8,6 +9,47 @@ export async function reducirFoto(uri: string, ancho = 1024): Promise<string> {
   const imagen = await ImageManipulator.manipulate(uri).resize({ width: ancho }).renderAsync();
   const resultado = await imagen.saveAsync({ compress: 0.7, format: SaveFormat.JPEG });
   return resultado.uri;
+}
+
+const jpg = async (imagen: ImageRef, compress: number) => (await imagen.saveAsync({ compress, format: SaveFormat.JPEG })).uri;
+
+/** Igual, pero suelta la imagen: abierta ocupa muchos megas y la cámara en vivo abre varias seguidas. */
+async function jpgYSoltar(imagen: ImageRef, compress: number) {
+  const uri = await jpg(imagen, compress);
+  imagen.release();
+  return uri;
+}
+
+/** Borra una foto temporal que ya no hace falta. */
+export function borrarFoto(uri: string) {
+  try {
+    if (/^(blob|data):/.test(uri)) URL.revokeObjectURL(uri);
+    else new File(uri).delete();
+  } catch {}
+}
+
+/** Abre la foto una sola vez, derecha y de hasta 2048 px de ancho, para sacarle varias copias y recortes. Al terminar, `release()`. */
+export async function abrirFoto(uri: string): Promise<ImageRef> {
+  const entera = await ImageManipulator.manipulate(uri).renderAsync();
+  return entera.width > 2048 ? ImageManipulator.manipulate(entera).resize({ width: 2048 }).renderAsync() : entera;
+}
+
+/** Copia de la foto ya abierta. Con `ancho` queda chica, para mandarla a la IA. */
+export async function copiar(foto: ImageRef, ancho?: number): Promise<string> {
+  if (!ancho || foto.width <= ancho) return jpg(foto, ancho ? 0.7 : 0.85);
+  return jpgYSoltar(await ImageManipulator.manipulate(foto).resize({ width: ancho }).renderAsync(), 0.7);
+}
+
+/** Un pedazo de la foto ya abierta: [arriba, izquierda, abajo, derecha] de 0 a 1000, con un poco de margen. */
+export async function recortar(foto: ImageRef, [arriba, izquierda, abajo, derecha]: [number, number, number, number]): Promise<string> {
+  const mx = (derecha - izquierda) * 0.06;
+  const my = (abajo - arriba) * 0.06;
+  const punto = (v: number, largo: number) => Math.round((Math.max(0, Math.min(1000, v)) / 1000) * largo);
+  const originX = punto(izquierda - mx, foto.width);
+  const originY = punto(arriba - my, foto.height);
+  const width = Math.max(1, punto(derecha + mx, foto.width) - originX);
+  const height = Math.max(1, punto(abajo + my, foto.height) - originY);
+  return jpgYSoltar(await ImageManipulator.manipulate(foto).crop({ originX, originY, width, height }).renderAsync(), 0.85);
 }
 
 /** Líneas de texto de la foto (etiqueta, caja). En la web no hay lectura: regresa vacío. */
@@ -18,19 +60,6 @@ export async function leerEtiqueta(uri: string): Promise<string[]> {
   } catch {
     return [];
   }
-}
-
-// Palabras impresas en las cartas que no son el nombre.
-const NO_NOMBRE = /^(hp|basic|basico|stage\s*\d|etapa|pokemon|trainer|entrenador|energy|energia|weakness|resistance|retreat|illus\.?.*|ability|habilidad)$/i;
-
-/** Nombre y número de una carta Pokémon a partir del texto de la foto (ej. "Charizard ex", "199"). */
-export function datosDeCarta(lineas: string[]): { nombre: string; numero: string } {
-  const numero = lineas.map((l) => /(\d{1,3})\s*\/\s*\d{1,3}/.exec(l)?.[1]).find(Boolean) ?? '';
-  const nombre =
-    lineas
-      .map((l) => l.replace(/\b\d+\s*hp\b|\bhp\s*\d+\b/gi, '').trim())
-      .find((l) => /^[A-Za-zÀ-ÿ'’.\- ]{3,30}$/.test(l) && !NO_NOMBRE.test(l)) ?? '';
-  return { nombre, numero: numero.replace(/^0+/, '') };
 }
 
 /** Foto lista para guardarla en el artículo: JPEG de hasta 1600 px (o PNG si tiene el fondo quitado). */

@@ -7,6 +7,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Boton } from '@/components/ui';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import type { Resultado } from '@/datos/busqueda';
+import { mismoModelo } from '@/datos/ventas';
 import { useTheme } from '@/hooks/use-theme';
 
 export function ElegirModelo({
@@ -14,7 +15,7 @@ export function ElegirModelo({
   onElegir,
   onEtiqueta,
 }: {
-  r: Pick<Resultado, 'nombre' | 'familia' | 'sinModelo' | 'opciones'>;
+  r: Pick<Resultado, 'nombre' | 'familia' | 'sinModelo' | 'opciones' | 'ebay'>;
   onElegir: (nombre: string) => void;
   onEtiqueta?: () => void;
 }) {
@@ -22,6 +23,8 @@ export function ElegirModelo({
   const [escribiendo, setEscribiendo] = useState(false);
   const [texto, setTexto] = useState('');
   const escrito = texto.replace(/\s+/g, ' ').trim();
+  // Otras versiones que se anuncian con el mismo nombre, si la IA no las propuso ya.
+  const versiones = (r.ebay?.versiones ?? []).filter((v) => ![r.nombre, ...r.opciones.map((o) => o.nombre)].some((n) => mismoModelo(n, v.nombre))).slice(0, 3);
 
   return (
     <View style={{ gap: Spacing.sm }}>
@@ -30,12 +33,17 @@ export function ElegirModelo({
           ? 'En las fotos no se alcanza a ver el modelo. Toma de cerca la etiqueta de abajo o de atrás, o escríbelo.'
           : r.familia
           ? 'Por la foto no se distingue la versión. ¿Cuál es? Si no sabes, búscala en la etiqueta.'
+          : versiones.length
+          ? 'Lo reconocimos solo por cómo se ve, y hay versiones con otro precio. ¿Cuál es?'
           : 'Lo reconocimos solo por cómo se ve. Confírmalo antes de guardarlo.'}
       </ThemedText>
 
       {r.familia || r.sinModelo ? null : <Opcion texto={r.nombre} nota="Sí, es este" onPress={() => onElegir(r.nombre)} />}
       {r.opciones.map((o) => (
         <Opcion key={o.nombre} texto={o.nombre} nota={o.nota} onPress={() => onElegir(o.nombre)} />
+      ))}
+      {versiones.map((v) => (
+        <Opcion key={v.nombre} texto={v.nombre} nota={`Otra versión: ${v.anuncios} anuncios en eBay`} onPress={() => onElegir(v.nombre)} />
       ))}
 
       {escribiendo ? (

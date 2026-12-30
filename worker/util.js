@@ -6,6 +6,18 @@ export const json = (datos, status = 200) => Response.json(datos, { status });
 export const normalizar = (texto) =>
   String(texto ?? '').toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim();
 
+/** Objeto JSON que contestó una IA, aunque venga dentro de ``` o de una lista. null si no se entiende. */
+export function objetoDe(respuesta) {
+  const t = (/```(?:json)?\s*([\s\S]+?)```/.exec(String(respuesta))?.[1] ?? String(respuesta)).trim();
+  try {
+    let o = JSON.parse(t);
+    if (Array.isArray(o)) o = o[0];
+    return o && typeof o === 'object' ? o : null;
+  } catch {
+    return null;
+  }
+}
+
 // Web actual: solo se aceptan llamadas hechas desde la propia página (mismo origen).
 // Frena bots y usos casuales; no detiene a alguien que falsifique encabezados.
 export function verificarOrigen(request) {
