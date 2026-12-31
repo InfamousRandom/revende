@@ -1,6 +1,6 @@
 // Revende 3, Fase 2: pantalla de estado. Dice qué fuente, IA o tarea falló y cuándo, y cuánto queda de lo
 // que tiene límite. Solo lee lo que apuntó anotar.js: abrirla no gasta consultas de precios ni de IA.
-import { anotar } from './anotar.js';
+import { anotar, motivo } from './anotar.js';
 import { SIN_CONSULTAS } from './catalogo.js';
 import { fechaDeGuia } from './guia-pokemon.js';
 import { usoDeIa } from './reconocer.js';
@@ -54,14 +54,14 @@ export async function leerCuota(env) {
 export async function estado(env) {
   if (!env.DB) return json({ ok: false, error: 'Falta configurar la base de datos (D1)' }, 500);
   const [{ results }, busquedas, ia, guia] = await Promise.all([
-    env.DB.prepare('SELECT fuente, bien, falla, error FROM estado_fuentes').all(),
+    env.DB.prepare('SELECT fuente, bien, falla, error, detalle FROM estado_fuentes').all(),
     env.SERPAPI_KEY ? leerCuota(env) : null,
     usoDeIa(env),
     fechaDeGuia(env).catch(() => null),
   ]);
   const apuntes = new Map(results.map((r) => [r.fuente, r]));
   const fuentes = FUENTES.map(({ id, nombre, uso, lista, horas }) => {
-    let { bien = null, falla = null, error = null } = apuntes.get(id) ?? {};
+    let { bien = null, falla = null, error = null, detalle = null } = apuntes.get(id) ?? {};
     if (horas && bien && !(falla > bien) && Date.now() - Date.parse(bien) > horas * HORA) {
       falla = new Date(Date.parse(bien) + 24 * HORA).toISOString();
       error = 'No corrió cuando debía';
@@ -74,15 +74,16 @@ export async function estado(env) {
       falla = error = null;
     }
     const situacion = lista && !lista(env) ? 'sin-llave' : falla && (!bien || falla > bien) ? 'falla' : bien ? 'bien' : 'sin-uso';
-    return { id, nombre, uso, situacion, bien, falla, error, aviso };
+    return { id, nombre, uso, situacion, bien, falla, error, aviso, detalle };
   });
   return json({ ok: true, fuentes, busquedas, ia, guia });
 }
 
-/** POST /api/estado { fuente, error }: `error` null = funcionó. */
+/** POST /api/estado { fuente, error, detalle? }: `error` null = funcionó; `detalle` = cómo le fue, como cuánto tardó. */
 export async function apuntar(request, env) {
-  const { fuente, error } = (await request.json().catch(() => null)) ?? {};
+  const { fuente, error, detalle } = (await request.json().catch(() => null)) ?? {};
   if (!DEL_CELULAR.includes(fuente) || (error !== null && typeof error !== 'string')) return json({ ok: false, error: 'No se entiende el aviso' }, 400);
   await anotar(env, fuente, error || null);
+  if (typeof detalle === 'string') await env.DB.prepare('UPDATE estado_fuentes SET detalle = ? WHERE fuente = ?').bind(motivo(detalle), fuente).run();
   return json({ ok: true });
 }

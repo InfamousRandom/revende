@@ -102,7 +102,7 @@ export default function Estado() {
 
             <Tarjeta style={{ gap: Spacing.lg }}>
               {fuentes.map((f) => (
-                <Fuente key={f.id} f={f} extra={f.aviso ?? (f.id === 'guia-pokemon' && datos.guia ? `${datos.guia.cartas.toLocaleString('es-MX')} cartas con precios del ${fechaCorta(datos.guia.fecha.slice(0, 10))}` : null)} />
+                <Fuente key={f.id} f={f} extra={f.aviso ?? f.detalle ?? (f.id === 'guia-pokemon' && datos.guia ? `${datos.guia.cartas.toLocaleString('es-MX')} cartas con precios del ${fechaCorta(datos.guia.fecha.slice(0, 10))}` : null)} />
               ))}
             </Tarjeta>
           </>

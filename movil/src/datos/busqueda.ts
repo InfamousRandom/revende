@@ -139,11 +139,12 @@ export function useBusqueda(entrada: Entrada, deEjemplo: boolean): Estado {
 // usa la misma respuesta: no gasta otra consulta ni cambia la lista. Con una foto más se pregunta de nuevo.
 const reconocidas = new Map<string, Awaited<ReturnType<typeof api.reconocerFotos>>>();
 
-export async function reconocerUnaVez(originales: string[], reducidas: string[]) {
+/** `nueva` = se acaba de tomar (cámara en vivo): el servidor no pierde tiempo buscando si ya la había visto. */
+export async function reconocerUnaVez(originales: string[], reducidas: string[], nueva = false) {
   const original = originales.join('|');
   const antes = reconocidas.get(original);
   if (antes) return antes;
-  const r = await api.reconocerFotos(reducidas);
+  const r = await api.reconocerFotos(reducidas, nueva);
   if (r.ok) {
     if (reconocidas.size >= 20) reconocidas.delete(reconocidas.keys().next().value!);
     reconocidas.set(original, r);

@@ -4,7 +4,7 @@
 import { anotar } from './anotar.js';
 import { esGenerico } from './coincide.js';
 import { modelosDelNumero } from './ebay.js';
-import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './util.js';
+import { ENCABEZADO_DISPOSITIVO, json, normalizar, sinEsperar, verificarAcceso } from './util.js';
 
 const MODELO_GEMINI = 'gemini-3.1-flash-lite';
 const MODELO_GEMINI_DOS = 'gemini-3.5-flash-lite';
@@ -265,17 +265,16 @@ function aBase64(bytes) {
 const huella = async (bytes) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-// Lo que Pablo ya corrigió cuando la IA dijo este mismo nombre.
-async function conCorrecciones(env, objetos) {
-  if (!env.DB) return objetos.map((o) => ({ ...o, corregidos: [] }));
-  return Promise.all(
-    objetos.map(async (o) => {
-      const { results } = await env.DB.prepare('SELECT correcto FROM correcciones WHERE ia_clave = ? ORDER BY veces DESC, actualizado_en DESC LIMIT 3')
-        .bind(normalizar(o.nombre))
-        .all();
-      return { ...o, corregidos: results.map((r) => r.correcto) };
-    }),
-  );
+/** Lo que Pablo ha corregido: lo que dijo la IA → hasta 3 nombres correctos. Todo de una vez, para leerlo mientras la IA contesta. */
+async function leerCorrecciones(env) {
+  const de = new Map();
+  if (!env.DB) return de;
+  const { results } = await env.DB.prepare('SELECT ia_clave, correcto FROM correcciones ORDER BY veces DESC, actualizado_en DESC LIMIT 2000').all();
+  for (const { ia_clave, correcto } of results) {
+    const suyas = de.get(ia_clave) ?? [];
+    if (suyas.length < 3) de.set(ia_clave, [...suyas, correcto]);
+  }
+  return de;
 }
 
 async function usoDeHoy(env) {
@@ -317,43 +316,58 @@ export function separarFotos(bytes, tamanos) {
 
 /**
  * Recibe las fotos y se las pasa a la IA. El cuerpo es una foto, o varias del mismo artículo pegadas una
- * tras otra con `?tamanos=12345,23456`; siempre es una sola consulta. `que` dice qué se busca:
- * { version, pregunta(fotos), esquema(fotos), leer(texto), completar?(valor) }.
- * → { error: Response } o { valor, proveedor, cache }.
+ * tras otra con `?tamanos=12345,23456`; siempre es una sola consulta. Con `?nueva=1` (cámara en vivo) no se busca
+ * ni se guarda en la memoria: se acaba de tomar y no se va a repetir. `que` dice qué se busca:
+ * { version, pregunta(fotos), esquema(fotos), leer(texto), completar?(valor), mientras?(env) }.
+ * `mientras` es lo que se necesita para contestar y se puede ir leyendo a la vez; no debe fallar.
+ * → { error: Response } o { valor, proveedor, cache, usos, mientras }; `usos` = consultas de esta foto a cada IA.
  */
 export async function verFotos(request, env, que) {
   const alto = (error, status) => ({ error: json({ ok: false, error }, status) });
   if (request.method !== 'POST') return alto('Usa POST', 405);
+  const tipo = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  // Mientras llega la foto se revisa el código del dispositivo; sin él no se usa nada de lo que se fue adelantando.
+  const pesa = Number(request.headers.get('content-length'));
+  const cuerpo = TIPOS.includes(tipo) && pesa > 0 && pesa <= MAX_FOTOS * MAX_BYTES ? request.arrayBuffer().catch(() => null) : null;
+  const hayGemini = gemini.disponible(env).catch(() => true);
   const sinPermiso = await soloDispositivo(request, env);
   if (sinPermiso) return { error: sinPermiso };
 
-  const tipo = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!TIPOS.includes(tipo)) return alto('Manda una foto (JPG, PNG o WebP)', 415);
-  const bytes = new Uint8Array(await request.arrayBuffer());
+  const mientras = que.mientras?.(env);
+  const bytes = new Uint8Array((await (cuerpo ?? request.arrayBuffer())) ?? 0);
   if (!bytes.length) return alto('La foto llegó vacía. Intenta de nuevo.', 400);
-  const tamanos = new URL(request.url).searchParams.get('tamanos') || '';
+  const datos = new URL(request.url).searchParams;
+  const tamanos = datos.get('tamanos') || '';
   const fotos = separarFotos(bytes, tamanos);
   if (!fotos) return alto('Las fotos llegaron incompletas. Intenta de nuevo.', 400);
   if (fotos.some((f) => f.length > MAX_BYTES)) return alto('La foto es demasiado grande', 413);
 
-  const clave = `${que.version}:${fotos.length > 1 ? `${tamanos}:` : ''}${await huella(bytes)}`;
-  const guardado = await env.CACHE?.get(clave, 'json');
-  if (guardado) return { ...guardado, cache: true };
+  const clave = datos.has('nueva') ? null : `${que.version}:${fotos.length > 1 ? `${tamanos}:` : ''}${await huella(bytes)}`;
+  const guardado = clave && (await env.CACHE?.get(clave, 'json'));
+  if (guardado) return { ...guardado, cache: true, usos: {}, mientras };
 
   const enBase64 = fotos.map(aBase64);
+  const usos = {};
+  const sumar = async (p, uso) => {
+    usos[p.id] = (usos[p.id] ?? 0) + 1;
+    // La del respaldo sí se espera: de esa cuenta depende que nunca haya un cobro.
+    if (p === workersAi) await contar(env, p, uso);
+    else sinEsperar(env, () => contar(env, p, uso));
+  };
   const intentar = async (p) => {
-    if (!(await p.disponible(env))) throw new Error(`${p.id} no está disponible`);
+    if (!(await (p === gemini ? hayGemini : p.disponible(env)))) throw new Error(`${p.id} no está disponible`);
     try {
       const { texto, neuronas } = await p.preguntar(env, enBase64, tipo, que);
       const valor = que.leer(texto);
-      await contar(env, p, { fallo: !valor, neuronas });
+      await sumar(p, { fallo: !valor, neuronas });
       if (!valor) throw new RespuestaIlegible('Contestó algo que no se entiende');
       anotar(env, p.id);
       return { valor, p };
     } catch (e) {
       console.error('reconocer', p.id, String(e).slice(0, 200));
       anotar(env, p.id, e);
-      if (!(e instanceof RespuestaIlegible)) await contar(env, p, { fallo: true, neuronas: p === workersAi ? NEURONAS_DE_MAS * fotos.length : 0 });
+      if (!(e instanceof RespuestaIlegible)) await sumar(p, { fallo: true, neuronas: p === workersAi ? NEURONAS_DE_MAS * fotos.length : 0 });
       throw e;
     }
   };
@@ -370,8 +384,8 @@ export async function verFotos(request, env, que) {
     const { valor, p } = visto;
     const resultado = { valor: que.completar ? await que.completar(env, valor) : valor, proveedor: p.esGemini ? 'gemini' : p.id };
     // Lo del respaldo se recuerda poco, para volver a preguntarle a Gemini cuando se pueda.
-    await env.CACHE?.put(clave, JSON.stringify(resultado), { expirationTtl: p.esGemini ? 7 * DIA : 3600 });
-    return { ...resultado, cache: false };
+    if (clave) sinEsperar(env, () => env.CACHE?.put(clave, JSON.stringify(resultado), { expirationTtl: p.esGemini ? 7 * DIA : 3600 }));
+    return { ...resultado, cache: false, usos, mientras };
   }
   // 429 = no hay más por hoy (la app deja de tomar fotos sola); 503 = es cosa de esperar.
   const pausas = await Promise.all([gemini, geminiDos].map((p) => env.CACHE?.get(`pausa-${p.id}`)));
@@ -389,13 +403,19 @@ const APARATOS = {
     if (objetos[0]) objetos[0] = await conSuNumero(env, objetos[0]);
     return objetos.map(({ deNumero, ...o }) => o);
   },
+  // Si la base no contesta, de todos modos se dice qué hay en la foto.
+  mientras: (env) => Promise.all([leerCorrecciones(env).catch(() => new Map()), usoDeHoy(env).catch(() => null)]),
 };
 
 /** POST /api/reconocer → { objetos, proveedor, cache, uso }: los aparatos que se ven en la foto. */
 export async function reconocer(request, env) {
   const r = await verFotos(request, env, APARATOS);
   if (r.error) return r.error;
-  return json({ ok: true, objetos: await conCorrecciones(env, r.valor), proveedor: r.proveedor, cache: r.cache, uso: await usoDeHoy(env) });
+  const [correcciones, antes] = await r.mientras;
+  const objetos = r.valor.map((o) => ({ ...o, corregidos: correcciones.get(normalizar(o.nombre)) ?? [] }));
+  // Se leyó antes de que esta foto contara: se le suma.
+  const uso = antes && Object.fromEntries(Object.entries(antes).map(([ia, n]) => [ia, n + (r.usos[ia] ?? 0)]));
+  return json({ ok: true, objetos, proveedor: r.proveedor, cache: r.cache, uso });
 }
 
 /** POST /api/correcciones { ia, correcto }: la IA dijo una cosa y era otra. */

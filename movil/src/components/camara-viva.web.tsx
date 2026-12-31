@@ -13,7 +13,7 @@ type Codigos = { detect(c: HTMLCanvasElement): Promise<{ rawValue: string; bound
 
 function crearBuzon() {
   const buzon: { nuevas: Ordenes | null } = { nuevas: null };
-  const mandos = crearMandos((o) => {
+  const mandos = crearMandos<never>((o) => {
     buzon.nuevas = o;
   });
   return { buzon, mandos };
@@ -115,7 +115,7 @@ export default function CamaraViva({ ref, conLector, marcas, control, referencia
         copiar(v, grande);
         const archivo = await new Promise<Blob | null>((r) => grande.toBlob(r, 'image/jpeg', 0.9));
         if (!archivo) throw new Error('No se pudo guardar la foto.');
-        return { uri: URL.createObjectURL(archivo), referencia: foto ? await mandos.referenciaDe(foto) : null };
+        return { uri: URL.createObjectURL(archivo), referencia: foto ? await mandos.referenciaDe(foto) : null, origen: 'navegador' };
       },
       olvidar: mandos.olvidar,
       enfocar: () => {},

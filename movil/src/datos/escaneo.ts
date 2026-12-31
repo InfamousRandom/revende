@@ -1,7 +1,7 @@
 /** Preparar fotos para identificar: reducirlas y leer el texto de la etiqueta en el teléfono. */
 import { ImageManipulator, SaveFormat, type ImageRef } from 'expo-image-manipulator';
 import { scanFromURLAsync } from 'expo-camera';
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import { extractTextFromImage, isSupported } from 'expo-text-extractor';
 
 import { avisarDelCelular } from './api';
@@ -64,6 +64,22 @@ export async function leerEtiqueta(uri: string): Promise<string[] | null> {
   } catch (e) {
     avisarDelCelular('lector-etiquetas', e);
     return null;
+  }
+}
+
+// Un PNG de 112×48 que dice "Hola".
+const HOLA =
+  'iVBORw0KGgoAAAANSUhEUgAAAHAAAAAwAQAAAADhw8OKAAAAhElEQVR42tXRMQ7CMAyF4T9RhUDK4LEbcA8Gjpajdeg9gI0xQR0ipNZdQE47sDHU2yc/ybbslLo8m2Cmh/ynQaOgjXEYeI/GNAHxQ3d93CgJgAbACwe1cL+Pu9Wg55faAXpadF+rcLtgvhsvJdY7TwktxuMZxCgeqS4KgdB2AG6T3//FGdjUIWMpAk9rAAAAAElFTkSuQmCC';
+
+/** La primera lectura tarda más, porque el lector de Google apenas se carga: se le da algo que leer antes de la primera foto. */
+export async function despertarLector() {
+  if (!isSupported) return;
+  try {
+    const hola = new File(Paths.cache, 'hola.png');
+    if (!hola.exists) hola.writeSync(Uint8Array.from(atob(HOLA), (c) => c.charCodeAt(0)));
+    await extractTextFromImage(hola.uri);
+  } catch {
+    // Si de veras no funciona, se avisa al leer la primera foto.
   }
 }
 

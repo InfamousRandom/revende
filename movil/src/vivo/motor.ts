@@ -15,6 +15,8 @@ const MAX_PARCHES = 56;
 const MAX_FOTOS = 6; // tomas que recuerda para volver a poner los recuadros al regresar
 const FIRME = 0.4; // de 0 a 1; menos que esto, el objeto ya no está donde estaba
 const PARECIDO = 0.62; // de -1 a 1; menos que esto, el parche no es el mismo pedazo
+/** Nitidez (ver `medirNitidez`) con la que ya se reconoce lo que hay. */
+export const PASABLE = 0.12;
 const BLOQUES_X = 6; // el cuadro se compara y se cubre por bloques de 12×12
 const BLOQUES_Y = 8;
 const LADO_BLOQUE = 12;
@@ -1145,6 +1147,7 @@ export function poseActual(m: Motor): Pose | null {
  * Nitidez del cuadro completo. En una orilla fuerte, compara el cambio en 2 pixeles contra el cambio en 8:
  * si la imagen salió movida o fuera de foco, la orilla se reparte y el cambio fino desaparece.
  * Da cerca de 0.25 o más si está nítida; 1 si no hay orillas fuertes con qué medir.
+ * Esas distancias son para un cuadro de 768 de ancho; en uno del doble se doblan, y el mismo desenfoque da el mismo número.
  */
 export function medirNitidez(m: Motor, y: Uint8Array, porFila: number, ancho: number, alto: number): number {
   'worklet';
@@ -1153,21 +1156,23 @@ export function medirNitidez(m: Motor, y: Uint8Array, porFila: number, ancho: nu
   const k = ancho / ANCHO;
   const ky = alto / ALTO;
   const lado = Math.floor(LADO * k);
+  const uno = Math.max(1, Math.round(ancho / 768));
+  const cuatro = 4 * uno;
   let fino = 0;
   let grueso = 0;
   let n = 0;
   for (let i = 0; i < ll.n; i++) {
     if (m.p[i] < 0) continue;
-    const x0 = Math.max(4, Math.min(ancho - lado - 5, Math.floor((m.u[i] - 3.5) * k)));
-    const y0 = Math.max(4, Math.min(alto - lado - 5, Math.floor((m.v[i] - 3.5) * ky)));
-    for (let j = 0; j < lado; j += 6) {
-      let q = (y0 + j) * porFila + x0 + (j % 4);
-      for (let c = 0; c < lado; c += 4, q += 4) {
-        const b = y[q + 4] - y[q - 4];
-        const e = y[q + 4 * porFila] - y[q - 4 * porFila];
+    const x0 = Math.max(cuatro, Math.min(ancho - lado - cuatro - 1, Math.floor((m.u[i] - 3.5) * k)));
+    const y0 = Math.max(cuatro, Math.min(alto - lado - cuatro - 1, Math.floor((m.v[i] - 3.5) * ky)));
+    for (let j = 0; j < lado; j += 6 * uno) {
+      let q = (y0 + j) * porFila + x0 + (j % cuatro);
+      for (let c = 0; c < lado; c += cuatro, q += cuatro) {
+        const b = y[q + cuatro] - y[q - cuatro];
+        const e = y[q + cuatro * porFila] - y[q - cuatro * porFila];
         if (b * b + e * e < 1600) continue;
-        const a = y[q + 1] - y[q - 1];
-        const d = y[q + porFila] - y[q - porFila];
+        const a = y[q + uno] - y[q - uno];
+        const d = y[q + uno * porFila] - y[q - uno * porFila];
         n++;
         fino += a * a + d * d;
         grueso += b * b + e * e;
@@ -1184,11 +1189,12 @@ export function decidir(m: Motor, t: number, control: Control, nitidez: () => nu
   // Lo ya fotografiado no se vuelve a mandar: hace falta que haya algo nuevo enfrente.
   const nuevo = !m.escena || m.cubierto < 0.6 || m.distintos >= 4;
   if (!nuevo) return 'siguiendo';
-  const espera = m.tomadas ? 1200 : 650;
+  // Con el pulso normal la cuenta se reinicia a cada rato: esperando más de medio segundo, la siguiente foto casi nunca salía sola.
+  const espera = m.tomadas ? 500 : 350;
   if (t - m.quietaDesde < espera) return 'mueve';
   if (!m.llave || m.llave.n < 9) return 'vacia';
-  if (!control.auto || control.ocupada || t - m.ultimaFoto < 5000) return 'siguiendo';
+  if (!control.auto || control.ocupada || t - m.ultimaFoto < 3000) return 'siguiendo';
   m.ultimaNitidez = nitidez();
   // Si en dos segundos no enfoca mejor (poca luz, o de veras no hay orillas marcadas), la toma como está.
-  return m.ultimaNitidez < 0.12 && t - m.quietaDesde < espera + 2000 ? 'borrosa' : 'lista';
+  return m.ultimaNitidez < PASABLE && t - m.quietaDesde < espera + 2000 ? 'borrosa' : 'lista';
 }

@@ -399,7 +399,7 @@ Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el 
 ### Fase 3: cámara en vivo con varios objetos (2026-12-30)
 
 Publicada el 2026-12-30: servidor en producción y app en el APK 6. Probada en la vista previa web con una cámara simulada; en el celular
-de Pablo abre desde el 2026-12-31, **pero sin recuadros** (ver abajo). Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que
+de Pablo abre con recuadros desde el 2026-12-31. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que
 las actualizaciones nuevas ya no llegan al APK 5.
 
 - [x] **Pantalla en vivo** (`/en-vivo`, modo "En vivo" de la cámara): recuadro y nombre de cada aparato, "Vendí $X" arriba a la izquierda
@@ -428,7 +428,7 @@ las actualizaciones nuevas ya no llegan al APK 5.
   - Se reprodujo con una cámara de Android simulada que corre el código real de la biblioteca: con 0.9 s para encender, antes nunca abría.
   - Pruebas con esa cámara: rápida, lenta (hasta 5 s), ocupada por otra app, sin imagen, sin cuadros, que se congela, que falla al
     prepararse, linterna, foto, salir a otra app o a otro modo y volver.
-- [x] **Abría sin recuadros y tardaba** (2026-12-31; falta que Pablo lo confirme). El lector de códigos de barras, que es de Google (ML Kit),
+- [x] **Abría sin recuadros y tardaba** (2026-12-31; confirmado por Pablo: ya salen). El lector de códigos de barras, que es de Google (ML Kit),
       truena al crearse en su celular y tumbaba todo lo que lee la imagen: la app lo intentaba dos veces y a la tercera abría en modo
       sencillo. Ahora va aparte: si falla, hay recuadros y captura automática, solo sin códigos. Y si algo se cae al dibujarse, se pasa de
       una vez al siguiente intento.
@@ -439,8 +439,25 @@ las actualizaciones nuevas ya no llegan al APK 5.
   - Si leer la imagen llegara a cerrar la app (ahí no hay error que atrapar), queda una marca y la siguiente vez abre sin recuadros y dice
     por qué en la pantalla de estado (`vivo/cierre.ts`).
   - Publicado el 2026-12-31 en el servidor y como actualización para el APK 6.
-- [ ] **APK 7**: `plugins/con-mlkit.js` conserva las piezas de los lectores de Google (la misma regla que publicó Expo) y
+- [x] **APK 7** (2026-12-31, 57.6 MB; tardó 17 minutos): `plugins/con-mlkit.js` conserva las piezas de los lectores de Google (la misma regla que publicó Expo) y
       `plugins/con-arm64.js` lo compila solo para celulares de 64 bits, como el de Pablo. Las actualizaciones nuevas ya no llegan al APK 6.
+      En su celular ya funcionan el lector de códigos y el de etiquetas (visto en la pantalla de estado).
+- [ ] **Tardaba en detectar** (publicado el 2026-12-31 en el servidor y como actualización para el APK 7; falta que Pablo lo pruebe). De
+      dejar quieto el celular a ver los nombres pasaban unos 5 s, y con el pulso normal la segunda foto casi nunca salía sola.
+  - Basta dejarlo quieto 0.35 s para la primera foto y 0.5 s para las siguientes (antes 0.65 y 1.2). Con pulso normal simulado, la primera
+    sale a los 0.33 s (antes 0.87) y la siguiente a los 0.5 (antes, en 11 de 12 veces no salía). Ir paseando la cámara no toma fotos de más.
+  - La foto es uno de los cuadros que ya se están viendo (1440×1920), el primero nítido, sin esperar a que la cámara tome otra. Si en medio
+    segundo ninguno sale nítido, o el celular no puede, se toma la foto de siempre. La de una etiqueta siempre es la completa.
+  - Qué tan nítido se midió con la IA y fotos reales desenfocadas a propósito: hasta el límite elegido contesta lo mismo que con la perfecta.
+  - En el celular, leer la etiqueta y preparar la copia van a la vez, y el lector se despierta al abrir la cámara. Lo que no se adelanta es
+    mandar la foto: nada sale del celular antes de saber si se ve una contraseña.
+  - En el servidor, el permiso, la base y la foto van a la vez, y lo que no hace falta para contestar termina después. Con demoras
+    simuladas, lo que le agrega a la IA bajó de 291 a 60 ms, y a eBay de 197 a 58 ms.
+  - Si un celular no puede con cuadros grandes, se abre con chicos, y se recuerda hasta la siguiente actualización.
+  - La pantalla de estado dice cuánto tardó la última foto y en qué parte (migración 0008).
+  - Estimado: de 4.5 a 5 s baja a 2.3 a 3 s. Lo que queda es casi todo de la IA (1 a 2 s).
+  - Pruebas: unos 30 casos con la cámara simulada (fallas de los cuadros, sin señal, contraseña, borrosa, moviéndose, salir a media foto) y el
+    servidor de verdad en local con 3 fotos.
 - Pruebas: 4 aparatos con la IA real en una foto; 8 con IA simulada (recuadros a 5 px o menos); 360x640 y 375x812; claro y oscuro.
 - [x] Revisión antes del APK: Lote con correcciones, paquete de Android exportado, `npm run build` y `wrangler deploy --dry-run` bien.
       Avisos de seguridad de npm: 30, los mismos que antes de la cámara; en la app solo entra `semver` y no recibe texto de afuera.
@@ -450,12 +467,12 @@ las actualizaciones nuevas ya no llegan al APK 5.
 - [ ] Aparte, después de probar el APK: actualizar Expo (quedan 24 paquetes con versión menor atrasada según `expo install --check`).
 - [x] Pablo autorizó publicar el servidor y compilar el APK (2026-12-30).
 - [x] APK 6 compilado (2026-12-30, 160 MB; la compilación tardó 37 minutos).
-- [ ] **(Pablo)** Probar en el celular que salgan los recuadros. Con el APK 7: el modo Código, una etiqueta, quitar el fondo y que una foto
-      con la contraseña del WiFi no se mande.
+- [x] **(Pablo)** Probar en el celular que salgan los recuadros (2026-12-31).
+- [ ] **(Pablo)** Con el APK 7: quitar el fondo, y que una foto con una contraseña a la vista no se mande.
 - Límites: el detector de MediaPipe solo conoce 80 clases y casi ninguna es de estos aparatos, y el de ML Kit sigue 5 objetos como máximo
   y no dice qué son; por eso identifica la IA y el celular solo sigue. Si la cámara se mueve mucho o hay poca textura, los recuadros se
-  pierden. Un aparato cambiado por otro muy parecido puede no notarse. La primera identificación tarda unos segundos (lo instantáneo es
-  la Fase 5).
+  pierden. Un aparato cambiado por otro muy parecido puede no notarse. Identificar tarda lo que tarda la IA (lo instantáneo, para lo que
+  Pablo ya vendió, es la Fase 5).
 
 ### Fase 4: inventario, Mis ventas, regla de precio, actualización nocturna y respaldo (2026-12-30)
 

@@ -7,7 +7,12 @@ import type { Aviso, Control, Marca, Referencia } from './motor';
 import type { Lugar } from './unir';
 import type { Paso } from './vigia';
 
-export type FotoTomada = { uri: string; referencia: Referencia | null };
+export type FotoTomada = {
+  uri: string;
+  referencia: Referencia | null;
+  /** De dónde salió: de un cuadro o de la cámara, y por qué. Para la pantalla de estado. */
+  origen: string;
+};
 
 export type MandosCamara = {
   /** Con `foto`, el cuadro de ese momento queda como referencia para seguir lo que salga en ella; 0 = solo la foto. */
@@ -37,6 +42,8 @@ export type PropsCamara = AvisosCamara & {
   ref?: Ref<MandosCamara>;
   /** Sin esto solo da imagen y foto: ni recuadros, ni captura automática, ni códigos. */
   conLector: boolean;
+  /** Cuadros con tamaño de foto: el que se vea nítido se usa tal cual, sin esperar a que la cámara tome otra. */
+  grandes: boolean;
   marcas: Marca[];
   control: Control;
   /** Fotos de antes: al abrir otra vez la cámara, sus objetos se vuelven a encontrar. */

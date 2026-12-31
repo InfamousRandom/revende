@@ -18,6 +18,12 @@ export function objetoDe(respuesta) {
   }
 }
 
+/** Lo que no hace falta para contestarle al celular: termina después, y si falla solo se pierde eso. */
+export function sinEsperar(env, tarea) {
+  const listo = (async () => tarea())().catch((e) => console.error('sinEsperar', String(e).slice(0, 200)));
+  env.esperar?.(listo);
+}
+
 // Web actual: solo se aceptan llamadas hechas desde la propia página (mismo origen).
 // Frena bots y usos casuales; no detiene a alguien que falsifique encabezados.
 export function verificarOrigen(request) {

@@ -72,6 +72,9 @@ producción hasta que la versión web de 2.0 la reemplace.
   porcentajes por estado y `dias_cache`) y `/api/estado` (`worker/estado.js`, tabla `estado_fuentes`). Toda fuente externa nueva debe
   apuntar si contestó o falló con `anotar(env, 'fuente', error?)` (`worker/anotar.js`) y estar en la lista `FUENTES` de `estado.js`.
   Acabarse lo gratis del día no es falla: va en `aviso`. `situacion` solo puede ser `bien`, `falla`, `sin-uso` o `sin-llave`: otra tumba la app ya instalada.
+  `detalle` es cómo le fue a algo del celular: la cámara en vivo apunta cuánto tardó la última foto y en qué parte.
+  Lo que no hace falta para contestar va con `sinEsperar(env, tarea)` (`worker/util.js`), menos la cuenta de la IA de respaldo: de ella depende
+  que nunca haya un cobro. `/api/reconocer?nueva=1` (foto recién tomada) no pasa por la memoria KV.
   `/api/codigo` da `busqueda`, el nombre corto con el que se buscan precios y se guarda el artículo. Pregunta a la vez a Mercado
   Libre y a eBay (`anunciosDeCodigo`), y a UPCitemdb solo si no alcanzan. Manda lo que coinciden varios vendedores (`worker/nombre-comun.js`);
   si no, el catálogo, pero solo si concuerda con los anuncios (`worker/nombre-catalogo.js`), porque a veces trae otro artículo. Ante la duda
@@ -108,8 +111,11 @@ producción hasta que la versión web de 2.0 la reemplace.
     `plugins/con-mlkit.js`, porque al reducir el APK se perdían sin avisar. Nada debe depender de que funcionen:
     `leerEtiqueta` regresa null si el lector falló (vacío es que no leyó nada), y la falla se apunta con `avisarDelCelular` (`datos/api.ts`).
     Sin ese lector tampoco se sabe si una foto trae una contraseña: hay que decirlo, no mandarla como si nada.
-  - Un error nativo puede cerrar la app sin dejar rastro: `vivo/cierre.ts` pone una marca mientras la cámara lee cuadros, y si la app se
-    cerró sola, la siguiente vez abre sin recuadros.
+  - Se abre con hasta tres intentos: 1 cuadros grandes, 2 chicos, 3 sin leerlos (sin recuadros). Un error nativo puede cerrar la app sin dejar
+    rastro: `vivo/cierre.ts` apunta con cuál estaba abierta, y si se cerró sola, la siguiente vez empieza con el que sigue.
+  - La foto de una toma sale de un cuadro nítido (`sacar` en `vivo/mandos.ts`) y, si no hay, de la cámara: ese respaldo no se quita. La de una
+    etiqueta siempre es de la cámara. `NITIDO` y `PASABLE` se midieron con la IA y fotos reales: no cambiarlos sin volver a medir.
+  - Para ganar tiempo se puede adelantar todo menos mandar la foto: antes hay que saber si se ve una contraseña.
   - En `motor.ts` y `lector.ts` cada función `'worklet'` va escrita después de las que usa; si no, falla solo en el celular.
   - `react-native-vision-camera-resizer` no sirve: pide Android más nuevo que el mínimo de la app.
   - Las correcciones de Pablo se aplican con `conCorreccion` y se guardan con `recordarModelo` (`datos/busqueda.ts`); el resultado sigue aproximado.

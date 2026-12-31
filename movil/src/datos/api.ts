@@ -334,13 +334,16 @@ export type ReconocimientoApi = {
   uso: { gemini: number; 'gemini-dos': number; respaldo: number } | null;
 };
 
-/** IA gratuita: aparatos que se ven en la foto. Varias fotos del mismo artículo van en una sola consulta. */
-export async function reconocerFotos(uris: string[]) {
-  return mandarFotos<ReconocimientoApi>('/api/reconocer', uris);
+/**
+ * IA gratuita: aparatos que se ven en la foto. Varias fotos del mismo artículo van en una sola consulta.
+ * `nueva` = se acaba de tomar: el servidor no la busca entre las que ya vio, y contesta antes.
+ */
+export async function reconocerFotos(uris: string[], nueva = false) {
+  return mandarFotos<ReconocimientoApi>('/api/reconocer', uris, nueva ? ['nueva=1'] : []);
 }
 
 // Las fotos van pegadas una tras otra en una sola llamada; `tamanos` dice dónde corta cada una.
-async function mandarFotos<T>(ruta: string, uris: string[]) {
+async function mandarFotos<T>(ruta: string, uris: string[], datos: string[] = []) {
   const fotos = await Promise.all(uris.map(async (u) => new Uint8Array(await bytesDeFoto(u))));
   const todas = new Uint8Array(fotos.reduce((n, f) => n + f.length, 0));
   let desde = 0;
@@ -348,8 +351,8 @@ async function mandarFotos<T>(ruta: string, uris: string[]) {
     todas.set(f, desde);
     desde += f.length;
   }
-  const tamanos = fotos.length > 1 ? `?tamanos=${fotos.map((f) => f.length).join(',')}` : '';
-  return llamar<T>(`${ruta}${tamanos}`, {
+  if (fotos.length > 1) datos = [...datos, `tamanos=${fotos.map((f) => f.length).join(',')}`];
+  return llamar<T>(datos.length ? `${ruta}?${datos.join('&')}` : ruta, {
     method: 'POST',
     headers: { 'Content-Type': 'image/jpeg' },
     body: todas.buffer,
@@ -621,6 +624,8 @@ export type FuenteApi = {
   error: string | null;
   /** Algo que conviene saber y no es una falla, como que se acabó lo gratis del día. */
   aviso?: string | null;
+  /** Cómo va: en la cámara en vivo, cuánto tardó la última foto. */
+  detalle?: string | null;
 };
 export type EstadoApi = {
   fuentes: FuenteApi[];
@@ -649,4 +654,9 @@ export function avisarDelCelular(fuente: FuenteDelCelular, falla: unknown) {
   void llamar('/api/estado', conJson('POST', { fuente, error: error && `${celular}: ${error}` })).then((r) => {
     if (!r.ok) dicho.delete(fuente);
   });
+}
+
+/** Cuánto tardó la última foto de la cámara en vivo: se ve en la pantalla de estado. */
+export function avisarTiempos(detalle: string) {
+  void llamar('/api/estado', conJson('POST', { fuente: 'camara-en-vivo', error: null, detalle }));
 }

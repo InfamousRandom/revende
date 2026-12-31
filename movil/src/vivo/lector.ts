@@ -8,6 +8,7 @@ import {
   marcarFoto,
   medirNitidez,
   olvidarFoto,
+  PASABLE,
   ponerMarcas,
   poseActual,
   recordar,
@@ -28,11 +29,13 @@ export const SIN_POSICIONES: Posiciones = { ids: [], datos: [] };
 export type Ordenes = {
   marcas: Marca[];
   control: Control;
-  /** La foto que se está tomando. `vez` sube cuando se sabe mejor el momento exacto en que salió. */
+  /** Que la foto con ese número salga de los mismos cuadros, del primero que se vea nítido; 0 = ninguna. */
+  sacar: number;
+  /** La foto que está tomando la cámara. `vez` sube cuando se sabe mejor el momento exacto en que salió. */
   marcar: { foto: number; vez: number } | null;
   olvidar: number[];
 };
-export const SIN_ORDENES: Ordenes = { marcas: [], control: { auto: false, ocupada: true }, marcar: null, olvidar: [] };
+export const SIN_ORDENES: Ordenes = { marcas: [], control: { auto: false, ocupada: true }, sacar: 0, marcar: null, olvidar: [] };
 
 /** Lo que cambió con este cuadro; lo que venga en null sigue igual. */
 export type Novedades = {
@@ -40,9 +43,18 @@ export type Novedades = {
   aviso: Aviso | null;
   escena: number | null;
   referencia: { referencia: Referencia; vez: number } | null;
+  /** Contesta a `sacar`: este cuadro es esa foto, o ninguno sirvió y hay que tomarla con la cámara. */
+  foto: { numero: number; sirve: boolean } | null;
 };
 
 const ESPERA_AVISO = 300; // para que el letrero no parpadee
+
+// Para que un cuadro sirva de foto. Lo que no se logre en ese rato lo hace mejor la cámara, como con poca luz.
+const NITIDO = 0.15; // probado con fotos reales: desde aquí la IA contesta lo mismo que con la foto perfecta
+const ANCHO_FOTO = 1000; // pixeles; con menos no se leen las etiquetas
+const EN_ENFOCAR = 600; // ms quieta; hasta entonces no se conforma con uno pasable
+const NO_ENFOCA = 2000; // ms quieta; si para entonces no se ve nítido, ya no va a enfocar
+const ESPERA_FOTO = 450; // ms desde que se pide
 
 /** Memoria de la cámara entre un cuadro y el siguiente. */
 export function crearLector(referencias: Referencia[]) {
@@ -53,6 +65,9 @@ export function crearLector(referencias: Referencia[]) {
     motor,
     ordenes: null as Ordenes | null,
     marcada: '',
+    porSacar: 0,
+    pedida: 0,
+    pedidaDesde: 0,
     aviso: 'mueve' as Aviso,
     avisoDesde: 0,
     dicho: '' as Aviso | '',
@@ -68,7 +83,7 @@ export type Lector = ReturnType<typeof crearLector>;
 export function leerCuadro(l: Lector, nuevas: Ordenes | null, y: Uint8Array, porFila: number, ancho: number, alto: number, t: number): Novedades {
   'worklet';
   const m = l.motor;
-  const n: Novedades = { posiciones: null, aviso: null, escena: null, referencia: null };
+  const n: Novedades = { posiciones: null, aviso: null, escena: null, referencia: null, foto: null };
   reducir(y, porFila, ancho, alto, m.gris);
   seguir(m, t);
 
@@ -80,7 +95,25 @@ export function leerCuadro(l: Lector, nuevas: Ordenes | null, y: Uint8Array, por
       l.marcada = pedida;
       n.referencia = { referencia: marcarFoto(m, nuevas.marcar.foto, t), vez: nuevas.marcar.vez };
     }
+    if (nuevas.sacar !== l.pedida) {
+      l.porSacar = l.pedida = nuevas.sacar;
+      l.pedidaDesde = t;
+    }
     ponerMarcas(m, nuevas.marcas);
+  }
+
+  if (l.porSacar) {
+    const quieta = m.quietaDesde < 0 ? 0 : t - m.quietaDesde;
+    const cabe = ancho >= ANCHO_FOTO;
+    // Mientras se mueve no se mide: sin puntos que comparar, un cuadro barrido pasaría por bueno.
+    const nitidez = cabe && quieta >= 60 ? medirNitidez(m, y, porFila, ancho, alto) : 0;
+    const sirve = nitidez >= NITIDO || (nitidez >= PASABLE && quieta >= EN_ENFOCAR);
+    if (sirve || !cabe || quieta >= NO_ENFOCA || t - l.pedidaDesde >= ESPERA_FOTO) {
+      n.foto = { numero: l.porSacar, sirve };
+      // La foto es este mismo cuadro: los recuadros van a caer justo donde están los objetos.
+      if (sirve) n.referencia = { referencia: marcarFoto(m, l.porSacar, t), vez: 1 };
+      l.porSacar = 0;
+    }
   }
 
   if (m.marcas.length || !l.vacias) {

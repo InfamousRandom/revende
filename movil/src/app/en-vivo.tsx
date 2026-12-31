@@ -21,9 +21,9 @@ import { ThemedText } from '@/components/themed-text';
 import { Boton } from '@/components/ui';
 import { Colors, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import { cambiarAjuste, useAjustes } from '@/datos/ajustes';
-import { avisarDelCelular } from '@/datos/api';
+import { avisarDelCelular, avisarTiempos } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
-import { borrarFoto } from '@/datos/escaneo';
+import { borrarFoto, despertarLector } from '@/datos/escaneo';
 import { pesos } from '@/datos/formato';
 import {
   codigoEnVivo,
@@ -45,10 +45,10 @@ import { ultimaVenta } from '@/datos/ventas';
 import { usePermisoCamara } from '@/hooks/use-permiso-camara';
 import { useTheme } from '@/hooks/use-theme';
 import type { MandosCamara } from '@/vivo/camara';
-import { marcar, seCerroSola } from '@/vivo/cierre';
+import { fallo, marcar, primerIntento, seCerroSola } from '@/vivo/cierre';
 import { SIN_POSICIONES, type Posiciones } from '@/vivo/lector';
 import type { Aviso } from '@/vivo/motor';
-import { crearVigia, INTENTOS, leeCuadros } from '@/vivo/vigia';
+import { crearVigia, cuadrosGrandes, INTENTOS, leeCuadros } from '@/vivo/vigia';
 
 // Aparte, para que un problema al cargarla no tumbe la app.
 const cargarCamara = () => import('@/components/camara-viva');
@@ -65,6 +65,12 @@ const AL_ENTRAR = 200;
 const AL_REABRIR = 450;
 
 const avisar = (falla: string | null) => avisarDelCelular('camara-en-vivo', falla);
+
+/** Cuánto tardó cada parte. Se ve en la pantalla de estado: en la computadora no se puede medir la cámara de verdad. */
+function decirTiempos(foto: number, { etiqueta, ia }: NonNullable<Salida['tardo']>, origen: string) {
+  const s = (ms: number) => (ms / 1000).toFixed(1);
+  avisarTiempos(`Última foto: ${s(foto + etiqueta + ia)} s. Tomarla ${s(foto)}, leer etiquetas ${s(etiqueta)}, IA ${s(ia)} (${origen})`);
+}
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   useEffect(() => avisar(error.message), [error]);
@@ -86,8 +92,7 @@ function useEncendido(permitida: boolean) {
   const [enfocada, setEnfocada] = useState(false);
   const [enFrente, setEnFrente] = useState(AppState.currentState !== 'background');
   const [vigia] = useState(crearVigia);
-  const [cierre] = useState(seCerroSola);
-  const [vez, setVez] = useState({ intento: cierre ? INTENTOS : 1 }); // con un objeto nuevo se cierra y se vuelve a abrir
+  const [vez, setVez] = useState(() => ({ intento: primerIntento() })); // con un objeto nuevo se cierra y se vuelve a abrir
   const [encendida, setEncendida] = useState<typeof vez | null>(null);
   const [sinCuadros, setSinCuadros] = useState(false);
   const [falla, setFalla] = useState<string | null>(null);
@@ -105,12 +110,13 @@ function useEncendido(permitida: boolean) {
     return () => oyente.remove();
   }, []);
   useEffect(() => {
+    const cierre = seCerroSola();
     if (cierre) avisar(cierre);
-  }, [cierre]);
+  }, []);
   useEffect(() => {
     if (!toca) return;
     const conCuadros = leeCuadros(vez.intento);
-    if (conCuadros) marcar('encender');
+    if (conCuadros) marcar('encender', vez.intento);
     cargarCamara().catch(() => {}); // que ya esté lista cuando toque encenderla; si falla, se dice al dibujarla
     const abrir = setTimeout(
       () => {
@@ -125,13 +131,16 @@ function useEncendido(permitida: boolean) {
       avisar(vigia.porQue());
       if (que === 'sencilla') setSinCuadros(true);
       else if (que === 'rendirse') setFalla(vigia.porQue());
-      else setVez({ intento: vigia.siguiente() });
+      else {
+        fallo(vez.intento);
+        setVez({ intento: vigia.siguiente() });
+      }
     }, 500);
     return () => {
       clearTimeout(abrir);
       clearInterval(vigilar);
       vigia.cerrar();
-      if (conCuadros) marcar(null);
+      if (conCuadros) marcar(null, vez.intento);
       cerrada.current = Date.now();
       setEncendida(null);
       setSinCuadros(false);
@@ -149,14 +158,15 @@ function useEncendido(permitida: boolean) {
     alLeer: () => {
       if (vigia.leyo(Date.now())) {
         avisar(null);
-        marcar('leer');
+        marcar('leer', vez.intento);
       }
       setSinCuadros(false);
     },
     falla,
     reintentar: () => {
       setFalla(null);
-      setVez({ intento: 1 });
+      // Aquí Pablo pide los recuadros, aunque la vez pasada no se haya podido: nunca se empieza por el que no los pone.
+      setVez({ intento: Math.min(primerIntento(), INTENTOS - 1) });
     },
   };
 }
@@ -190,7 +200,9 @@ export default function EnVivo() {
   const [aviso, setAviso] = useState<Aviso>('mueve');
   /** La toma que reconoce la cámara, aunque ya no tenga objetos en la lista; 0 si es nueva. */
   const [vista, setVista] = useState(0);
-  const [ocupada, setOcupada] = useState(false);
+  /** Se está tomando la foto, o ya se tomó y se está identificando. */
+  const [paso, setPaso] = useState<'foto' | 'ia' | null>(null);
+  const ocupada = paso !== null;
   const [pausa, setPausa] = useState<string | null>(null);
   const [mensaje, setMensaje] = useState<{ texto: string } | null>(null);
   const [detalle, setDetalle] = useState<number | null>(null);
@@ -216,7 +228,9 @@ export default function EnVivo() {
   const elDeEtiqueta = objetos.find((o) => o.id === etiquetaDe);
 
   useEffect(() => {
+    // Las dos dejan listo lo que hará falta con la primera foto: la conexión con el servidor y el lector de etiquetas.
     void leerFotosDeHoy();
+    void despertarLector();
   }, []);
   useEffect(() => {
     if (!mensaje) return;
@@ -246,7 +260,7 @@ export default function EnVivo() {
     if (trabajando.current || !abierta || !camara.current) return;
     if (sonDeEjemplo) return decir('Con los datos de ejemplo no se identifican fotos.');
     trabajando.current = true;
-    setOcupada(true);
+    setPaso('foto');
     setMensaje(null);
     if (!sola) {
       seguidas.current = { solas: 0, vacias: 0 };
@@ -254,10 +268,13 @@ export default function EnVivo() {
     }
     const de = etiquetaDe;
     const foto = de === null ? numeroDeFoto() : 0;
+    const inicio = Date.now();
     let uri: string | null = null;
     try {
       const tomada = await camara.current.tomar(sencilla ? 0 : foto);
       uri = tomada.uri;
+      const enTomarla = Date.now() - inicio;
+      setPaso('ia');
       const r: Salida = await (de !== null ? leerEtiquetaDe(de, uri) : identificarFoto(uri, foto, tomada.referencia));
 
       if (de !== null) {
@@ -268,6 +285,7 @@ export default function EnVivo() {
         }
         return;
       }
+      if (r.tardo) decirTiempos(enTomarla, r.tardo, tomada.origen);
       if (r.que !== 'bien' && r.que !== 'sin-aparatos') camara.current?.olvidar(foto);
       if (r.que === 'bien') seguidas.current.vacias = 0;
       else if (r.que === 'sin-aparatos') seguidas.current.vacias++;
@@ -283,7 +301,7 @@ export default function EnVivo() {
     } finally {
       if (uri) borrarFoto(uri);
       trabajando.current = false;
-      setOcupada(false);
+      setPaso(null);
     }
   };
 
@@ -351,7 +369,9 @@ export default function EnVivo() {
     : ocupada
       ? etiquetaDe !== null
         ? 'Leyendo la etiqueta…'
-        : 'Identificando…'
+        : paso === 'ia'
+          ? 'Identificando… ya puedes mover el celular'
+          : 'Identificando…'
       : (mensaje?.texto ??
         (elDeEtiqueta
           ? `Acércate a la etiqueta o al código de barras de ${elDeEtiqueta.nombre} y toca el botón`
@@ -398,6 +418,7 @@ export default function EnVivo() {
               <CamaraViva
                 ref={camara}
                 conLector={leeCuadros(intento)}
+                grandes={cuadrosGrandes(intento)}
                 marcas={marcas}
                 control={control}
                 referencias={referenciasGuardadas()}

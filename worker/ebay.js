@@ -8,7 +8,7 @@ import { leerAjustes } from './ajustes.js';
 import { anotar } from './anotar.js';
 import { comparador, DANADO, esConsola, modelosEn, OTRA_VERSION, sinIncluidos, versionesDe } from './coincide.js';
 import { leerVotantes, tipicos, votantesDe } from './nombre-comun.js';
-import { json, normalizar } from './util.js';
+import { json, normalizar, sinEsperar } from './util.js';
 
 const API = 'https://api.ebay.com';
 export const CACHE_SEGUNDOS = 6 * 60 * 60;
@@ -63,12 +63,12 @@ const MEXICO = 'country=MX,zip=06700';
 const ESTADOS_UNIDOS = 'country=US,zip=10001';
 
 /** Anuncios de eBay para un comprador en México; null si no contestó (queda apuntado en el estado). */
-export const buscarEnEbay = (env, params, idioma = 'es-MX', donde = MEXICO) =>
-  pedir(env, `item_summary/search?${new URLSearchParams(params)}`, idioma, donde);
+export const buscarEnEbay = (env, params, idioma = 'es-MX', donde = MEXICO, permiso = undefined) =>
+  pedir(env, `item_summary/search?${new URLSearchParams(params)}`, idioma, donde, permiso);
 
-async function pedir(env, ruta, idioma, donde) {
+async function pedir(env, ruta, idioma, donde, permiso = tokenEbay(env)) {
   try {
-    const token = await tokenEbay(env);
+    const token = await permiso;
     const r = await fetch(`${API}/buy/browse/v1/${ruta}`, {
       signal: AbortSignal.timeout(15_000),
       headers: {
@@ -191,24 +191,28 @@ export async function modelosDelNumero(env, marca, numero) {
 /** Publicaciones de usados para esa búsqueda (o ese UPC), con memoria de 6 h; null si eBay no respondió. */
 export async function consultar(env, q, upc = null) {
   const clave = `ebay:${VERSION}:${upc ? `upc${upc}:` : ''}${normalizar(q)}`;
+  // El permiso de eBay se va leyendo a la vez, porque casi siempre hace falta. Si falla, se apunta al usarlo.
+  const permiso = tokenEbay(env);
+  permiso.catch(() => {});
   const guardado = await env.CACHE?.get(clave, 'json');
   if (guardado) return { ...guardado, cache: true };
 
-  const r = await preguntar(env, q, upc);
+  const r = await preguntar(env, q, upc, permiso);
   if (!r) return null;
   const respuesta = { ok: true, consulta: q, ...r.medio, porCodigo: Boolean(upc), ofertas: r.ofertas };
-  if (r.ofertas.length) await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: CACHE_SEGUNDOS });
-  if (r.medio.rango) await guardarMedio(env, q, r.medio);
+  if (r.ofertas.length) sinEsperar(env, () => env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: CACHE_SEGUNDOS }));
+  if (r.medio.rango) sinEsperar(env, () => guardarMedio(env, q, r.medio));
   return { ...respuesta, cache: false };
 }
 
-async function preguntar(env, q, upc = null) {
-  const d = await buscarEnEbay(env, {
+async function preguntar(env, q, upc = null, permiso = undefined) {
+  const params = {
     ...(upc ? { gtin: upc } : { q }),
     ...(!upc && esConsola(q) ? { category_ids: CATEGORIA_CONSOLAS } : {}),
     limit: String(ANUNCIOS),
     filter: 'conditions:{USED},buyingOptions:{FIXED_PRICE}',
-  });
+  };
+  const d = await buscarEnEbay(env, params, 'es-MX', MEXICO, permiso);
   if (!d) return null;
 
   const { ofertas, rango, cuentan, versiones } = evaluar(d.itemSummaries || [], q);

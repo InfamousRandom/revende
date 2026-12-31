@@ -54,7 +54,12 @@ type Toma = {
   fotosHoy: number | null;
 };
 
-export type Salida = { que: 'bien' | 'sin-aparatos' | 'contrasena' | 'sin-senal' | 'cuota' | 'falla'; mensaje: string | null };
+export type Salida = {
+  que: 'bien' | 'sin-aparatos' | 'contrasena' | 'sin-senal' | 'cuota' | 'falla';
+  mensaje: string | null;
+  /** Cuánto tardó (ms) en revisar la foto en el celular y en contestar la IA. */
+  tardo?: { etiqueta: number; ia: number };
+};
 
 const MAX_REFERENCIAS = 6; // las mismas que recuerda el motor
 const MAX_OBJETOS = 40;
@@ -268,25 +273,42 @@ function porContrasena(lineas: string[] | null, siSeLee: string): Salida | null 
 }
 
 /**
+ * Abre la foto y le saca la copia que ve la IA. Siempre es bastante más chica que la foto donde se buscó una contraseña:
+ * si ahí no se alcanzó a leer, en la copia menos.
+ */
+async function prepararParaIa(uri: string) {
+  const foto = await abrirFoto(uri);
+  return { foto, paraIa: await copiar(foto, Math.min(1024, Math.round(foto.width / 1.4))) };
+}
+
+/**
  * Identifica todo lo que se ve en una foto con una sola consulta y lo junta con lo que ya había en la toma.
  * Sin `ref` (la cámara no pudo leer los cuadros) no hay recuadros y cada foto es una toma aparte.
  */
 export async function identificarFoto(uri: string, numero: number, ref: Referencia | null): Promise<Salida> {
-  const foto = await abrirFoto(uri);
-  const [paraIa, grande] = await Promise.all([copiar(foto, 1024), copiar(foto)]);
-  const terminar = (s: Salida) => {
-    foto.release();
-    borrarFoto(grande);
-    return s;
-  };
-  const lineas = await leerEtiqueta(grande);
+  const inicio = Date.now();
+  // Lo que se puede, a la vez; pero nada sale del celular hasta saber si se ve una contraseña.
+  const [lineas, { foto, paraIa }] = await Promise.all([leerEtiqueta(uri), prepararParaIa(uri)]);
   const noSeManda = porContrasena(lineas, 'Se alcanza a leer una contraseña, como la del WiFi, y esa foto no se manda. Tápala o mueve la cámara.');
   if (noSeManda) {
+    foto.release();
     borrarFoto(paraIa);
-    return terminar(noSeManda);
+    return noSeManda;
   }
-  const r = await reconocerUnaVez([uri], [paraIa]);
+  const mandada = Date.now();
+  const respuesta = reconocerUnaVez([uri], [paraIa], true);
+  // La copia para los recortes se guarda mientras la IA contesta.
+  const copia = copiar(foto).catch(() => null);
+  const r = await respuesta;
+  const tardo = { etiqueta: mandada - inicio, ia: Date.now() - mandada };
   borrarFoto(paraIa);
+  const terminar = (s: Salida): Salida => {
+    void copia.then((grande) => {
+      foto.release();
+      if (grande) borrarFoto(grande);
+    });
+    return { ...s, tardo };
+  };
   if (!r.ok) {
     if (r.status === 0) return terminar({ que: 'sin-senal', mensaje: 'Sin señal: la foto no se pudo identificar.' });
     return terminar({ que: r.status === 429 ? 'cuota' : 'falla', mensaje: r.error });
@@ -339,13 +361,12 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     if (!conocido.imagen || deCerca || !conocido.verificado) porRevisar.push({ id: conocido.id, recuadro: visto.recuadro });
   });
 
-  void revisarDeCerca(foto, grande, lineas ?? [], porRevisar, vistos.length)
-    .catch(() => {})
-    .then(() => {
-      foto.release();
-      if (!toma.objetos.some((o) => o.imagen === grande)) borrarFoto(grande);
-    });
-  return { que: 'bien', mensaje: null };
+  void copia.then(async (grande) => {
+    if (grande) await revisarDeCerca(foto, grande, lineas ?? [], porRevisar, vistos.length).catch(() => {});
+    foto.release();
+    if (grande && !toma.objetos.some((o) => o.imagen === grande)) borrarFoto(grande);
+  });
+  return { que: 'bien', mensaje: null, tardo };
 }
 
 // Cuánto más de cerca se ve esta foto que la primera de su toma.
@@ -421,7 +442,7 @@ async function conSuEtiqueta(o: Objeto, uri: string, grande: string, chica: stri
   const noSeManda = porContrasena(leidas, 'En la etiqueta se alcanza a leer una contraseña y esa foto no se manda. Tápala y toma otra.');
   if (noSeManda) return noSeManda;
   const suFoto = o.imagen ? await reducida(o.imagen) : null;
-  const r = await reconocerUnaVez(suFoto ? [o.imagen!, uri] : [uri], suFoto ? [suFoto, chica] : [chica]);
+  const r = await reconocerUnaVez(suFoto ? [o.imagen!, uri] : [uri], suFoto ? [suFoto, chica] : [chica], true);
   if (suFoto) borrarFoto(suFoto);
   if (!r.ok) {
     if (r.status === 0) return { que: 'sin-senal', mensaje: 'Sin señal: la etiqueta no se pudo leer.' };

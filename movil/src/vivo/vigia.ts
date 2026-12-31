@@ -3,7 +3,7 @@
  * Un error no la cierra por sí solo: Android avisa de cosas que no impiden ver. Si la imagen llega, el error se olvida.
  */
 
-/** El último va sin leer cuadros. */
+/** El primero lee cuadros grandes, para que uno sirva de foto; el segundo, chicos; el último no los lee. */
 export const INTENTOS = 3;
 const SIN_IMAGEN = 6000; // ms
 const TRAS_ERROR = 2500;
@@ -12,6 +12,7 @@ const BUEN_RATO = 10_000;
 
 /** El último intento va sin leer cuadros, que es lo que más le pide al celular: sin recuadros, pero con foto. */
 export const leeCuadros = (intento: number) => intento < INTENTOS;
+export const cuadrosGrandes = (intento: number) => intento === 1;
 
 /** Hasta dónde llegó al abrir. */
 export type Paso = 'preparada' | 'encendida' | 'ocupada';
@@ -92,7 +93,8 @@ export function crearVigia() {
       const otraVez = leeCuadros(intento) ? 'reabrir' : 'rendirse';
       if (!seVe) return caida || t - desde >= SIN_IMAGEN || (error && t - error >= TRAS_ERROR) ? otraVez : 'seguir';
       if (!leeCuadros(intento) || t - Math.max(seVe, cuadro) < SIN_CUADROS) return 'seguir';
-      return cuadro ? otraVez : 'sencilla';
+      // Si ninguno se pudo leer, puede ser por el tamaño: antes de quedarse sin recuadros se prueba con los chicos.
+      return cuadro || cuadrosGrandes(intento) ? otraVez : 'sencilla';
     },
     /** Si se cayó sin llegar a verse, igual se volvería a caer: se pasa directo al intento que no lee cuadros. */
     siguiente: () => (caida && !seVio ? INTENTOS : intento + 1),
