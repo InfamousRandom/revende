@@ -11,7 +11,7 @@ const FUENTES = [
   { id: 'gemini-dos', nombre: 'Gemini (segundo modelo)', uso: 'Identificar por foto si el primero falla', lista: con('GEMINI_API_KEY') },
   { id: 'respaldo', nombre: 'IA de respaldo', uso: 'Identificar por foto si Gemini no puede', lista: con('AI', 'DB') },
   { id: 'google', nombre: 'Google Shopping y Lens', uso: 'Precios en tiendas de México', lista: con('SERPAPI_KEY') },
-  { id: 'ebay', nombre: 'eBay', uso: 'Precio medio de usados y tarjetas deportivas', lista: con('EBAY_CLIENT_ID', 'EBAY_CLIENT_SECRET') },
+  { id: 'ebay', nombre: 'eBay', uso: 'Precio medio de usados, tarjetas deportivas y códigos de barras que nadie más conoce', lista: con('EBAY_CLIENT_ID', 'EBAY_CLIENT_SECRET') },
   { id: 'mercado-libre', nombre: 'Mercado Libre', uso: 'Nombre y marca del catálogo, códigos de barras', lista: con('ML_CLIENT_ID', 'ML_CLIENT_SECRET') },
   { id: 'upcitemdb', nombre: 'UPCitemdb', uso: 'Códigos de barras que no están en Mercado Libre' },
   { id: 'guia-pokemon', nombre: 'Guía de precios Pokémon', uso: 'Tarea diaria', lista: con('GUIA') },

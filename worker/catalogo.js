@@ -1,9 +1,9 @@
 // Revende 2.0, Fase V3: catálogo de Mercado Libre (nombre oficial, marca, modelo, año y precios de
-// nuevo cuando hay) y código de barras → nombre (UPCitemdb). Ninguna de las dos gasta SerpApi.
+// nuevo cuando hay) y código de barras → nombre (Mercado Libre, UPCitemdb o eBay). Nada de esto gasta SerpApi.
 // Mercado Libre: solo el catálogo funciona con token de app; la búsqueda de publicaciones da 403.
 import { anotar, motivo } from './anotar.js';
 import { busquedaCorta, comparador, sinNumeroDeParte, traeNumero } from './coincide.js';
-import { consultar } from './ebay.js';
+import { articuloDeCodigo, CACHE_SEGUNDOS as EBAY_SEGUNDOS, consultar } from './ebay.js';
 import { nombreCompleto } from './reconocer.js';
 import { json, normalizar } from './util.js';
 
@@ -143,8 +143,44 @@ async function busquedaDe(env, nombre, marca, modelo) {
   return { busqueda: opciones[0] ?? nombre.slice(0, 120), segura: contesto };
 }
 
+/** El producto del catálogo de Mercado Libre con ese código; null si no lo conoce o no contestó. */
+async function deMercadoLibre(env, c) {
+  if (!env.ML_CLIENT_ID || !env.ML_CLIENT_SECRET) return null;
+  const lista = await ml(env, `/products/search?status=active&site_id=MLM&product_identifier=${c}`);
+  const p = lista?.results?.[0];
+  const detalle = p && (await ml(env, `/products/${p.id}`));
+  if (!detalle) return null;
+  const { nombre, marca, modelo } = aProducto(detalle);
+  return { nombre, marca, modelo, fuente: 'Mercado Libre' };
+}
+
+/** Lo que dice UPCitemdb de ese código, o null si no lo conoce. Lanza el error si no pudo contestar. */
+async function deUpcitemdb(env, c, otraVez = true) {
+  try {
+    const r = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${c}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6_000) });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 429 && d.code === 'TOO_FAST') {
+      otraVez = false;
+      throw new Error('Muchos códigos seguidos. Espera un minuto');
+    }
+    if (r.status === 429) throw new Error('Se acabaron las consultas de códigos de hoy');
+    if (r.status >= 500) throw new Error(`Respondió con error (${r.status})`);
+    anotar(env, 'upcitemdb');
+    const item = d.items?.[0];
+    return item?.title ? { nombre: item.title.slice(0, 120), marca: item.brand || null, modelo: item.model || null, fuente: 'UPCitemdb' } : null;
+  } catch (e) {
+    // Sus 100 consultas al día se cuentan por conexión y el servidor comparte la suya con otros: a la segunda suele tocar otra.
+    if (otraVez && e.name !== 'TimeoutError') {
+      await new Promise((listo) => setTimeout(listo, 400));
+      return deUpcitemdb(env, c, false);
+    }
+    anotar(env, 'upcitemdb', e);
+    throw e;
+  }
+}
+
 // GET /api/codigo?c=EAN/UPC → nombre, marca y con qué buscar sus precios. Primero el catálogo de Mercado Libre (productos de
-// México); si no, UPCitemdb (gratis, 100 consultas al día sin registro).
+// México), luego UPCitemdb (gratis, sin registro) y, si no contesta o no lo conoce, lo que dicen quienes lo venden en eBay.
 export async function codigoDeBarras(env, url) {
   const c = (url.searchParams.get('c') || '').replace(/\D/g, '');
   if (c.length < 8 || c.length > 14) return json({ ok: false, error: 'El código debe tener entre 8 y 14 dígitos' }, 400);
@@ -153,36 +189,25 @@ export async function codigoDeBarras(env, url) {
   const guardado = await env.CACHE?.get(clave, 'json');
   if (guardado) return json({ ...guardado, cache: true });
 
-  let respuesta = null;
-  if (env.ML_CLIENT_ID && env.ML_CLIENT_SECRET) {
-    const lista = await ml(env, `/products/search?status=active&site_id=MLM&product_identifier=${c}`).catch(() => null);
-    const p = lista?.results?.[0];
-    if (p) {
-      const detalle = await ml(env, `/products/${p.id}`);
-      if (detalle) {
-        const prod = aProducto(detalle);
-        respuesta = { ok: true, codigo: c, nombre: prod.nombre, marca: prod.marca, modelo: prod.modelo, fuente: 'Mercado Libre' };
-      }
-    }
+  let articulo = await deMercadoLibre(env, c);
+  let falla = null;
+  if (!articulo) articulo = await deUpcitemdb(env, c).catch((e) => ((falla = e), null));
+  if (!articulo) {
+    const visto = await articuloDeCodigo(env, c);
+    if (visto) articulo = { ...visto, modelo: null, fuente: 'eBay' };
   }
-  if (!respuesta) {
-    try {
-      const r = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${c}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(12_000) });
-      const d = await r.json().catch(() => ({}));
-      if (r.status === 429) throw new Error(d.code === 'TOO_FAST' ? 'Muchos códigos seguidos. Espera un minuto' : 'Se acabaron las consultas de códigos de hoy');
-      if (r.status >= 500) throw new Error(`Respondió con error (${r.status})`);
-      anotar(env, 'upcitemdb');
-      const item = d.items?.[0];
-      if (item?.title) respuesta = { ok: true, codigo: c, nombre: item.title.slice(0, 120), marca: item.brand || null, modelo: item.model || null, fuente: 'UPCitemdb' };
-    } catch (e) {
-      anotar(env, 'upcitemdb', e);
-      return json({ ok: false, error: `No se pudo buscar el código: ${motivo(e).toLowerCase()}. Escribe el nombre.` }, 502);
-    }
-  }
-  if (!respuesta) return json({ ok: false, vacio: true, error: 'No encontramos ese código. Escribe el nombre o toma una foto.' }, 404);
-  const { busqueda, segura } = await busquedaDe(env, respuesta.nombre, respuesta.marca, respuesta.modelo);
-  respuesta.busqueda = busqueda;
-  // Si eBay no contestó no se sabe si esa búsqueda sirve: se recuerda poco.
-  await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: segura ? CODIGO_SEGUNDOS : 3600 });
+  if (!articulo && falla) return json({ ok: false, error: `No se pudo buscar el código: ${motivo(falla).toLowerCase()}. Escribe el nombre.` }, 502);
+  if (!articulo) return json({ ok: false, vacio: true, error: 'No encontramos ese código. Escribe el nombre o toma una foto.' }, 404);
+
+  // El nombre que sale de eBay ya es corto y cada palabra dice qué versión es ("Galaxy Tab S9 FE Plus 128GB"): no se recorta. Solo
+  // "Body" (la cámara sin lente), porque casi nadie lo pone en los usados.
+  const deEbay = articulo.fuente === 'eBay';
+  const { busqueda, segura } = deEbay
+    ? { busqueda: articulo.nombre.replace(/ Body\b/, ''), segura: true }
+    : await busquedaDe(env, articulo.nombre, articulo.marca, articulo.modelo);
+  const respuesta = { ok: true, codigo: c, ...articulo, busqueda };
+  // Si eBay no contestó no se sabe si esa búsqueda sirve: se recuerda poco. Lo que sale de sus anuncios, 6 horas como mucho.
+  const dura = deEbay ? EBAY_SEGUNDOS : CODIGO_SEGUNDOS;
+  await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: segura ? dura : 3600 });
   return json({ ...respuesta, cache: false });
 }

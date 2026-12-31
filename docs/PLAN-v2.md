@@ -95,7 +95,7 @@ Terminado cuando: registrar una compra con foto toma menos de 30 segundos y el h
 - [x] Cámara a pantalla completa con `expo-camera` (en lugar de vision-camera): disparador grande,
       galería, voltear, esquinas guía, cuadrícula y modos IDENTIFICAR / CÓDIGO / LOTE / CARTAS.
 - [x] Leer el texto de la etiqueta en el teléfono (`expo-text-extractor`, ML Kit; no en la web).
-- [x] Código de barras desde la misma cámara (`GET /api/codigo`: Mercado Libre o UPCitemdb, gratis).
+- [x] Código de barras desde la misma cámara (`GET /api/codigo`: Mercado Libre, UPCitemdb o eBay, gratis).
 - [x] Orden para identificar una foto: etiqueta con modelo reconocido por el catálogo → Lens.
       Pendiente: IA con visión como respaldo (depende de Gemini).
 - [x] Búsqueda por texto (nombre y/o modelo) en Buscar y "¿No es? Corrige el nombre" en el resultado.
@@ -343,7 +343,7 @@ Pablo pidió ver el precio de tarjetas deportivas y Pokémon, también sin conex
       (Charizard 1a edición: mercado 500 USD, en venta desde 100,000). Pasa en 1,131 de 41,811 precios.
 - [x] Límites: solo cartas en inglés y sin calificar. El precio cambia una vez al día, no es en tiempo real.
 - [ ] **(Pablo)** Probar en el celular: cámara con cartas reales, y buscar una en modo avión.
-- [ ] Al publicar: abrir `/api/cartas/guia` una vez para que arme la primera guía (en local tardó cerca de 1 minuto).
+- [x] Primera guía armada en producción el 2026-12-30: 28,256 cartas en cerca de 1 minuto.
 
 **En vivo** (precio encima mientras se mueve la cámara): Fase 3, desde el APK 6.
 
@@ -372,6 +372,13 @@ Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el 
 - [x] Pruebas: 12 artículos con listas reales de eBay, 12 códigos reales (los 12 con nombre), eBay caído, servidor apagado y llaves malas.
       Una búsqueda real de Google. Revisión en vista previa web, claro y oscuro.
 - [ ] **(Pablo)** Poner sus porcentajes en Ajustes y probar en el celular.
+- [x] **Respaldo para códigos de barras** (autorizado y publicado el 2026-12-30; no necesita APK nuevo). UPCitemdb da 100 consultas al día por
+      dirección IP y el Worker comparte la suya con otros: falló 1 de 7 veces. Ahora se reintenta una vez y, si no contesta o no lo conoce,
+      se busca el código en eBay (`articuloDeCodigo` en `worker/ebay.js`, gratis) y el nombre sale de lo que coinciden los títulos y las
+      fichas de varios vendedores (`worker/nombre-comun.js`). Si no coinciden, o falta un dato que cambia el artículo (generación,
+      capacidad, "Pro", "Plus"), no contesta: un código da el artículo por verificado. Se guarda 6 h, por la licencia de eBay.
+- [x] Pruebas del respaldo: 320 códigos reales de eBay. En los últimos 52 artículos, que no se usaron para ajustarlo, 34 tenían código: dio
+      18 nombres (16 completos y 2 incompletos, ya corregidos: un juguete y una cámara sin decir el lente) y no contestó 16. 17 pruebas con las fuentes caídas o rechazando.
 - Límite: de algunos aparatos casi no hay usados en eBay (NETGEAR R7000P: ninguno); ahí saldrá "Sin datos". El precio "Vendí / Medio" encima de la
   cámara es de la Fase 3 y "Precio Marketplace (Muse)", de la 7.
 
@@ -406,6 +413,7 @@ un celular**. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así
 - [x] `react-native-worklets` pasó de 0.13.0 a 0.13.3 (la que pide Expo): la anterior podía cerrar la app al abrir la cámara por segunda vez.
 - [ ] Aparte, después de probar el APK: actualizar Expo (quedan 24 paquetes con versión menor atrasada según `expo install --check`).
 - [x] Pablo autorizó publicar el servidor y compilar el APK (2026-12-30).
+- [x] APK 6 compilado (2026-12-30, 160 MB; la compilación tardó 37 minutos).
 - [ ] **(Pablo)** Instalar el APK 6 y probar la cámara en vivo en el celular.
 - Límites: el detector de MediaPipe solo conoce 80 clases y casi ninguna es de estos aparatos, y el de ML Kit sigue 5 objetos como máximo
   y no dice qué son; por eso identifica la IA y el celular solo sigue. Si la cámara se mueve mucho o hay poca textura, los recuadros se

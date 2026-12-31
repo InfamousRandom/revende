@@ -6,7 +6,7 @@ import { normalizar } from './util.js';
 const palabras = (t) => new Set(t.split(/\s+/).filter(Boolean));
 
 // Qué es el aparato, no cuál. "Logitech Cordless Mouse" no dice el modelo.
-const TIPOS = palabras(`mouse mice raton ratones teclado keyboard router ruteador modem monitor pantalla display tv television
+export const TIPOS = palabras(`mouse mice raton ratones teclado keyboard router ruteador modem monitor pantalla display tv television
   audifonos auriculares audifono headset headphones headphone earbuds diadema bocina bocinas altavoz speaker speakers parlante
   camara camera webcam control controller mando gamepad consola console videoconsola laptop notebook portatil computadora pc
   desktop tablet celular telefono phone smartphone impresora printer escaner scanner cargador charger receptor receiver
@@ -28,7 +28,7 @@ const CLASE = /^((n|ac|ax|be)\d{3,4}|usb\d*|wifi\d*|ps2|80211\w*|ip[x\d]\d)$/;
 const ANIO = /^(19|20)\d\d$/;
 const ORDINALES = { primera: 1, first: 1, segunda: 2, second: 2, tercera: 3, third: 3, cuarta: 4, fourth: 4, quinta: 5, fifth: 5, sexta: 6, sixth: 6, septima: 7, octava: 8, novena: 9, decima: 10 };
 
-const limpiar = (t) =>
+export const limpiar = (t) =>
   normalizar(t)
     .replace(/ps\/2/g, ' ')
     // "PS2" también es el conector de un mouse: el PlayStation 2 se llama distinto para no confundirlos.
@@ -55,7 +55,7 @@ const frontera = (patron) => new RegExp(`(?<![a-z0-9])${patron}(?![a-z0-9])`);
 const patronDe = (clave) => frontera(`${clave.match(/[a-z]+|\d+/g).map((s) => [...s].join('-?')).join('[\\s-]*')}(?:[\\s-]*v\\d+)?`);
 
 /** Separa lo que se busca en números de modelo, palabras propias y palabras genéricas; `orden` son las dos primeras, como vienen. */
-function analizar(consulta, conColor = false) {
+export function analizar(consulta, conColor = false) {
   const modelos = [];
   const propias = [];
   const orden = [];
@@ -98,7 +98,7 @@ export const sinIncluidos = (titulo) => ` ${limpiar(normalizar(titulo).replace(N
 // Donde acaba el nombre y empieza la descripción: "JBL Flip 6 - Portable Waterproof Speaker, Black".
 const CORTE = /\s+[-–—|·:+]\s+|[,;|([\]).]+(?:\s|$)|[([]/;
 const DESCRIBE = palabras(`de del con para por y en the for with and of a to mit fur model modelo edition edicion version`);
-const COLORES = palabras(`negro negros negra negras black blanco blancos blanca blancas white gris grises gray grey plata plateado silver azul azules
+export const COLORES = palabras(`negro negros negra negras black blanco blancos blanca blancas white gris grises gray grey plata plateado silver azul azules
   blue rojo rojos roja rojas red verde verdes green rosa pink dorado gold grafito graphite morado purple amarillo carbon midnight`);
 
 /**

@@ -3,13 +3,15 @@
 // en dólares) y traduce los títulos. Son precios que piden, no ventas cerradas. No gasta SerpApi.
 // La licencia de eBay pide que lo que se muestra no tenga más de 6 horas y que, si es más viejo, se diga
 // cuánto: los anuncios se guardan 6 horas y el precio medio aparte, con su fecha.
+// También dice qué artículo es el de un código de barras cuando nadie más lo conoce (articuloDeCodigo).
 import { DIAS_MAXIMO, leerAjustes } from './ajustes.js';
 import { anotar } from './anotar.js';
 import { comparador, esConsola, modelosEn, OTRA_VERSION, sinIncluidos, versionesDe } from './coincide.js';
+import { articuloEnComun, leerVotantes, tipicos, votantesDe } from './nombre-comun.js';
 import { json, normalizar } from './util.js';
 
 const API = 'https://api.ebay.com';
-const CACHE_SEGUNDOS = 6 * 60 * 60;
+export const CACHE_SEGUNDOS = 6 * 60 * 60;
 const DIA = 24 * 60 * 60;
 const VERSION = 'v9';
 const ANUNCIOS = 100; // con 40 la mediana cambiaba demasiado de una búsqueda a otra
@@ -56,19 +58,27 @@ export function mediana(numeros) {
 const LLAVES = (env) => env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET;
 export const FALTAN_LLAVES = { ok: false, error: 'Falta configurar EBAY_CLIENT_ID y EBAY_CLIENT_SECRET en Cloudflare' };
 
+// Dónde está quien compra. En México eBay convierte a pesos y solo da lo que se envía aquí.
+const MEXICO = 'country=MX,zip=06700';
+const ESTADOS_UNIDOS = 'country=US,zip=10001';
+
 /** Anuncios de eBay para un comprador en México; null si no contestó (queda apuntado en el estado). */
-export async function buscarEnEbay(env, params, idioma = 'es-MX') {
+export const buscarEnEbay = (env, params, idioma = 'es-MX', donde = MEXICO) =>
+  pedir(env, `item_summary/search?${new URLSearchParams(params)}`, idioma, donde);
+
+async function pedir(env, ruta, idioma, donde) {
   try {
     const token = await tokenEbay(env);
-    const r = await fetch(`${API}/buy/browse/v1/item_summary/search?${new URLSearchParams(params)}`, {
+    const r = await fetch(`${API}/buy/browse/v1/${ruta}`, {
       signal: AbortSignal.timeout(15_000),
       headers: {
         Authorization: `Bearer ${token}`,
         'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
-        'X-EBAY-C-ENDUSERCTX': 'contextualLocation=country=MX,zip=06700',
+        'X-EBAY-C-ENDUSERCTX': `contextualLocation=${donde}`,
         'Accept-Language': idioma,
       },
     });
+    if (r.status === 404) return null; // ese anuncio ya se quitó
     if (r.status === 429) throw new Error('Se acabaron las consultas de hoy');
     if (!r.ok) throw new Error(`Respondió con error (${r.status})`);
     const d = await r.json();
@@ -82,6 +92,39 @@ export async function buscarEnEbay(env, params, idioma = 'es-MX') {
 
 /** eBay solo busca por código los UPC (12 dígitos; un EAN que empieza con 0 es un UPC). */
 export const upcDe = (codigo) => /^0?(\d{12})$/.exec(String(codigo ?? '').replace(/\D/g, ''))?.[1] ?? null;
+
+/**
+ * Qué artículo es el de un código de barras, según quienes lo venden: { nombre, marca }, o null si eBay no contestó o no
+ * alcanza para estar seguros. Con un comprador en Estados Unidos salen muchos más anuncios del mismo código.
+ */
+export async function articuloDeCodigo(env, codigo) {
+  if (!LLAVES(env)) return null;
+  const buscar = (params) => buscarEnEbay(env, { ...params, limit: '50', filter: 'buyingOptions:{FIXED_PRICE|AUCTION}' }, 'en-US', ESTADOS_UNIDOS);
+  const upc = upcDe(codigo);
+  let d = upc ? await buscar({ gtin: upc }) : null;
+  // Los que no son UPC solo se encuentran si el vendedor escribió el código en el anuncio.
+  if (!upc || d?.total === 0) d = await buscar({ q: codigo });
+
+  const votantes = votantesDe(
+    (d?.itemSummaries ?? []).map((i) => ({
+      id: i.itemId,
+      titulo: i.title ?? '',
+      vendedor: i.seller?.username,
+      categoria: i.categories?.[0]?.categoryName,
+      nuevo: Number(i.conditionId) < 2000, // nuevo o de caja abierta
+    })),
+  );
+  const leido = leerVotantes(votantes);
+  if (!leido.alcanzan) return null;
+  const fichas = await Promise.all(tipicos(votantes, leido).map((a) => pedir(env, `item/${encodeURIComponent(a.id)}`, 'en-US', ESTADOS_UNIDOS)));
+  return articuloEnComun(
+    leido,
+    fichas.filter(Boolean).map((f) => {
+      const dato = (nombre) => f.localizedAspects?.find((a) => a.name === nombre)?.value ?? null;
+      return { marca: f.brand ?? null, modelo: dato('Model'), juego: dato('Game Name'), plataforma: dato('Platform') };
+    }),
+  );
+}
 
 // GET /api/ebay?q=nombre o modelo&c=código de barras (opcional)
 export async function ebay(env, url) {
