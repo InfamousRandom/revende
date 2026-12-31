@@ -27,7 +27,7 @@ function copiar(video: HTMLVideoElement, lienzo: HTMLCanvasElement) {
   return pincel;
 }
 
-export default function CamaraViva({ ref, marcas, control, referencias, posiciones, ...avisos }: PropsCamara) {
+export default function CamaraViva({ ref, conLector, marcas, control, referencias, posiciones, ...avisos }: PropsCamara) {
   const video = useRef<HTMLVideoElement>(null);
   const [{ buzon, mandos }] = useState(crearBuzon);
   const [deAntes] = useState(referencias);
@@ -88,7 +88,7 @@ export default function CamaraViva({ ref, marcas, control, referencias, posicion
         await video.current.play();
         if (!abierta) return;
         recibe.current.onLista({ linterna: false });
-        reloj = setInterval(cuadro, CADA);
+        if (conLector) reloj = setInterval(cuadro, CADA);
       } catch (e) {
         if (abierta) recibe.current.onFalla(e instanceof Error ? e.message : String(e));
       }
@@ -99,7 +99,7 @@ export default function CamaraViva({ ref, marcas, control, referencias, posicion
       clearInterval(reloj);
       flujo?.getTracks().forEach((p) => p.stop());
     };
-  }, [buzon, mandos, deAntes, posiciones]);
+  }, [conLector, buzon, mandos, deAntes, posiciones]);
 
   useImperativeHandle(
     ref,

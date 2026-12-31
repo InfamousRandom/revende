@@ -6,7 +6,7 @@ import { Image } from 'expo-image';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { router, useFocusEffect, type ErrorBoundaryProps } from 'expo-router';
 import { Camera, CameraOff, Eraser, Flashlight, Package, X } from 'lucide-react-native';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useTapGesture } from 'react-native-gesture-handler';
 import { useSharedValue } from 'react-native-reanimated';
@@ -21,6 +21,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Boton } from '@/components/ui';
 import { Colors, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import { cambiarAjuste, useAjustes } from '@/datos/ajustes';
+import { avisarCamara } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
 import { borrarFoto } from '@/datos/escaneo';
 import { pesos } from '@/datos/formato';
@@ -46,6 +47,7 @@ import { useTheme } from '@/hooks/use-theme';
 import type { MandosCamara } from '@/vivo/camara';
 import { SIN_POSICIONES, type Posiciones } from '@/vivo/lector';
 import type { Aviso } from '@/vivo/motor';
+import { crearVigia, leeCuadros } from '@/vivo/vigia';
 
 // Aparte, para que un problema al cargarla no tumbe la app.
 const CamaraViva = lazy(() => import('@/components/camara-viva'));
@@ -56,9 +58,19 @@ const PANEL = 256;
 /** Fotos que toma sola antes de preguntar si se sigue: que una cámara olvidada no gaste la cuota. */
 const MAX_SOLAS = 15;
 const MAX_VACIAS = 2;
-const REINTENTOS = 3;
+
+let avisado: string | null | undefined;
+/** Apunta en el servidor si la cámara abrió o por qué no: se ve en la pantalla de estado. Lo que ya dijo solo lo repite si no llegó. */
+function avisar(falla: string | null) {
+  if (falla === avisado) return;
+  avisado = falla;
+  void avisarCamara(falla).then((r) => {
+    if (!r.ok) avisado = undefined;
+  });
+}
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  useEffect(() => avisar(error.message), [error]);
   return (
     <SinCamara
       titulo="La cámara en vivo no abrió"
@@ -71,16 +83,17 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 
 /**
  * La cámara se enciende un momento después de entrar, cuando la otra ya se cerró, y se apaga al salir de la pantalla o
- * de la app. Si deja de dar señales, se cierra y se vuelve a abrir.
+ * de la app. Qué hacer si no abre o deja de dar imagen lo decide `vivo/vigia`.
  */
 function useEncendido(permitida: boolean) {
   const [enfocada, setEnfocada] = useState(false);
   const [enFrente, setEnFrente] = useState(AppState.currentState !== 'background');
-  const [encendida, setEncendida] = useState(false);
-  const [vez, setVez] = useState(0);
-  const [falla, setFalla] = useState(false);
-  const senal = useRef({ ultima: 0, fallas: 0 });
-  const toca = permitida && enfocada && enFrente && !falla;
+  const [vigia] = useState(crearVigia);
+  const [vez, setVez] = useState({ intento: 1 }); // con un objeto nuevo se cierra y se vuelve a abrir
+  const [encendida, setEncendida] = useState<typeof vez | null>(null);
+  const [sinCuadros, setSinCuadros] = useState(false);
+  const [falla, setFalla] = useState<string | null>(null);
+  const toca = permitida && enfocada && enFrente && falla === null;
 
   useFocusEffect(
     useCallback(() => {
@@ -95,40 +108,61 @@ function useEncendido(permitida: boolean) {
   useEffect(() => {
     if (!toca) return;
     const abrir = setTimeout(() => {
-      senal.current.ultima = Date.now();
-      setEncendida(true);
+      vigia.abrir(vez.intento, Date.now());
+      setEncendida(vez);
     }, 450);
     const vigilar = setInterval(() => {
-      if (!senal.current.ultima || Date.now() - senal.current.ultima < 6000) return;
-      senal.current.ultima = 0;
-      if (++senal.current.fallas > REINTENTOS) setFalla(true);
-      else setVez((v) => v + 1);
-    }, 1000);
+      const que = vigia.revisar(Date.now());
+      if (que === 'seguir') return;
+      avisar(vigia.porQue());
+      if (que === 'sencilla') setSinCuadros(true);
+      else if (que === 'rendirse') setFalla(vigia.porQue());
+      else setVez({ intento: vigia.siguiente() });
+    }, 500);
     return () => {
       clearTimeout(abrir);
       clearInterval(vigilar);
-      senal.current.ultima = 0;
-      setEncendida(false);
+      vigia.cerrar();
+      setEncendida(null);
+      setSinCuadros(false);
     };
-  }, [toca, vez]);
+  }, [toca, vez, vigia]);
 
   return {
     enfocada,
-    encendida: encendida && toca,
+    encendida: toca && encendida === vez,
+    vigia,
+    intento: vez.intento,
+    /** La imagen se ve pero no se pueden leer los cuadros: queda el botón de foto, sin recuadros. */
+    sencilla: sinCuadros || !leeCuadros(vez.intento),
+    /** Se leyó un cuadro. */
+    alLeer: () => {
+      if (vigia.leyo(Date.now())) avisar(null);
+      setSinCuadros(false);
+    },
+    /** Se cayó al dibujarse: ya no hay imagen. */
+    alCaer: (mensaje: string) => {
+      vigia.imagen(false, Date.now());
+      vigia.fallo(mensaje, Date.now());
+    },
     falla,
-    /** Llegó un cuadro: la cámara está viva. */
-    late: useCallback(() => {
-      senal.current = { ultima: Date.now(), fallas: 0 };
-    }, []),
-    fallar: useCallback(() => {
-      // No espera a que se note la falta de cuadros.
-      senal.current.ultima = 1;
-    }, []),
     reintentar: () => {
-      senal.current = { ultima: 0, fallas: 0 };
-      setFalla(false);
+      setFalla(null);
+      setVez({ intento: 1 });
     },
   };
+}
+
+/** Si la cámara falla al dibujarse cuenta como que no abrió, y se intenta de otra forma; no se cae la pantalla. */
+class SiFalla extends Component<{ onFalla: (mensaje: string) => void; children: ReactNode }, { fallo: boolean }> {
+  state = { fallo: false };
+  static getDerivedStateFromError = () => ({ fallo: true });
+  componentDidCatch(error: Error) {
+    this.props.onFalla(error.message);
+  }
+  render() {
+    return this.state.fallo ? null : this.props.children;
+  }
 }
 
 export default function EnVivo() {
@@ -142,7 +176,7 @@ export default function EnVivo() {
   const camara = useRef<MandosCamara>(null);
   const posiciones = useSharedValue<Posiciones>(SIN_POSICIONES);
   const [saliendo, setSaliendo] = useState(false);
-  const { enfocada, encendida, falla, late, fallar, reintentar } = useEncendido(permitida === true && !saliendo);
+  const { enfocada, encendida, vigia, intento, sencilla, alLeer, alCaer, falla, reintentar } = useEncendido(permitida === true && !saliendo);
   const [lista, setLista] = useState<{ linterna: boolean } | null>(null);
   const [linterna, setLinterna] = useState(false);
   const [aviso, setAviso] = useState<Aviso>('mueve');
@@ -156,13 +190,11 @@ export default function EnVivo() {
   const [enfoque, setEnfoque] = useState<{ x: number; y: number } | null>(null);
   const [medida, setMedida] = useState<string | null>(null);
   const [verMedida, setVerMedida] = useState(false);
-  /** Hasta dónde llegó la cámara o qué error dio, por si no responde. */
-  const [porQue, setPorQue] = useState('');
   const trabajando = useRef(false);
   const seguidas = useRef({ solas: 0, vacias: 0 });
 
   const abierta = encendida && lista !== null;
-  const automatica = captura_automatica === 1 && !pausa && etiquetaDe === null && !sonDeEjemplo;
+  const automatica = captura_automatica === 1 && !pausa && etiquetaDe === null && !sonDeEjemplo && !sencilla;
   const control = useMemo(() => ({ auto: automatica, ocupada: ocupada || !abierta || detalle !== null }), [automatica, ocupada, abierta, detalle]);
   const marcas = useMemo(() => marcasDe({ objetos, escena, fotosHoy: null }), [objetos, escena]);
   const vendi = useMemo(
@@ -216,12 +248,9 @@ export default function EnVivo() {
     const foto = de === null ? numeroDeFoto() : 0;
     let uri: string | null = null;
     try {
-      const tomada = await camara.current.tomar(foto);
+      const tomada = await camara.current.tomar(sencilla ? 0 : foto);
       uri = tomada.uri;
-      let r: Salida;
-      if (de !== null) r = await leerEtiquetaDe(de, uri);
-      else if (tomada.referencia) r = await identificarFoto(uri, tomada.referencia);
-      else r = { que: 'falla', mensaje: 'La foto no salió bien. Intenta otra vez.' };
+      const r: Salida = await (de !== null ? leerEtiquetaDe(de, uri) : identificarFoto(uri, foto, tomada.referencia));
 
       if (de !== null) {
         decir(r.mensaje);
@@ -282,12 +311,12 @@ export default function EnVivo() {
       />
     );
   }
-  if (falla) {
+  if (falla !== null) {
     return (
       <SinCamara
         titulo="La cámara no responde"
         texto="Cierra otras apps que la estén usando e intenta otra vez."
-        detalle={porQue || 'La cámara no mandó ninguna imagen.'}
+        detalle={falla}
         accion={{ texto: 'Reintentar', onPress: reintentar }}
       />
     );
@@ -301,14 +330,16 @@ export default function EnVivo() {
 
   const alTocar = (x: number, y: number) => {
     if (!abierta) return;
-    const id = tocado(posiciones.get(), x / anchoCamara, y / altoCamara, 14 / anchoCamara, 26 / altoCamara);
+    const id = sencilla ? null : tocado(posiciones.get(), x / anchoCamara, y / altoCamara, 14 / anchoCamara, 26 / altoCamara);
     if (id !== null && etiquetaDe === null) return setDetalle(id);
     setEnfoque({ x, y });
     camara.current?.enfocar(x / anchoCamara, y / altoCamara);
   };
 
   const ayuda = !abierta
-    ? 'Abriendo la cámara…'
+    ? intento > 1
+      ? 'Abriendo la cámara otra vez…'
+      : 'Abriendo la cámara…'
     : ocupada
       ? etiquetaDe !== null
         ? 'Leyendo la etiqueta…'
@@ -319,13 +350,15 @@ export default function EnVivo() {
           : (pausa ??
             (ahora.length
               ? null
-              : vista
-                ? 'Esta toma ya se revisó. Apunta a otra cosa o toca el botón para repetirla'
-                : !automatica
-                  ? 'Apunta a los aparatos y toca el botón'
-                  : aviso === 'borrosa'
-                    ? 'Se ve borroso: aléjate un poco o busca más luz'
-                    : 'Apunta a los aparatos y mantén quieto el celular'))));
+              : sencilla
+                ? 'Aquí no se pueden poner los recuadros. Apunta a los aparatos y toca el botón'
+                : vista
+                  ? 'Esta toma ya se revisó. Apunta a otra cosa o toca el botón para repetirla'
+                  : !automatica
+                    ? 'Apunta a los aparatos y toca el botón'
+                    : aviso === 'borrosa'
+                      ? 'Se ve borroso: aléjate un poco o busca más luz'
+                      : 'Apunta a los aparatos y mantén quieto el celular'))));
 
   return (
     <View style={[styles.pantalla, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -347,43 +380,50 @@ export default function EnVivo() {
 
       <View style={[styles.camara, { width: anchoCamara, height: altoCamara }]}>
         {encendida ? (
-          <Suspense fallback={null}>
-            <CamaraViva
-              ref={camara}
-              marcas={marcas}
-              control={control}
-              referencias={referenciasGuardadas()}
-              linterna={linterna}
-              posiciones={posiciones}
-              onLista={(con) => {
-                setLista(con);
-                setPorQue((antes) => antes || 'La imagen se ve, pero no se puede leer.');
-              }}
-              onAviso={(a) => {
-                setAviso(a);
-                if (a === 'lista') void tomar(true);
-              }}
-              onEscena={(escena) => {
-                setVista(escena);
-                verEscena(escena);
-              }}
-              onCodigo={(codigo, lugar) => void alLeerCodigo(codigo, lugar)}
-              onMedida={(m) => {
-                late();
-                setMedida(m);
-                setPorQue('');
-              }}
-              onTropiezo={setPorQue}
-              onFalla={(m) => {
-                setMedida(m);
-                setPorQue(m);
-                fallar();
-              }}
-            />
-          </Suspense>
+          <SiFalla
+            onFalla={(m) => {
+              alCaer(m);
+              setLista(null);
+              setLinterna(false);
+            }}>
+            <Suspense fallback={null}>
+              <CamaraViva
+                ref={camara}
+                conLector={leeCuadros(intento)}
+                marcas={marcas}
+                control={control}
+                referencias={referenciasGuardadas()}
+                linterna={linterna}
+                posiciones={posiciones}
+                onPaso={vigia.llego}
+                onLista={(con) => {
+                  vigia.imagen(con !== null, Date.now());
+                  setLista(con);
+                }}
+                onAviso={(a) => {
+                  setAviso(a);
+                  if (a === 'lista') void tomar(true);
+                }}
+                onEscena={(escena) => {
+                  setVista(escena);
+                  verEscena(escena);
+                }}
+                onCodigo={(codigo, lugar) => void alLeerCodigo(codigo, lugar)}
+                onMedida={(m) => {
+                  alLeer();
+                  setMedida(m);
+                }}
+                onTropiezo={vigia.tropezo}
+                onFalla={(m) => {
+                  vigia.fallo(m, Date.now());
+                  setMedida(m);
+                }}
+              />
+            </Suspense>
+          </SiFalla>
         ) : null}
         <Toques onTocar={alTocar}>
-          {abierta && etiquetaDe === null
+          {abierta && !sencilla && etiquetaDe === null
             ? objetos
                 .filter((o) => !o.seFue && o.ancho > 0)
                 .map((o) => (
@@ -415,6 +455,7 @@ export default function EnVivo() {
               </ThemedText>
               {elDeEtiqueta && !ocupada ? <Accion texto="Cancelar" onPress={() => setEtiquetaDe(null)} /> : null}
               {pausa && !ocupada && !mensaje && !elDeEtiqueta ? <Accion texto="Seguir" onPress={seguir} /> : null}
+              {sencilla && abierta && !pausa && !ocupada && !mensaje && !elDeEtiqueta ? <Accion texto="Reintentar" onPress={reintentar} /> : null}
             </View>
           ) : null}
         </View>
@@ -454,19 +495,21 @@ export default function EnVivo() {
             <View style={styles.disparadorInterior} />
           </Pressable>
           <View style={[styles.lado, { alignItems: 'flex-end' }]}>
-            <Pressable
-              accessibilityRole="switch"
-              accessibilityLabel="Captura automática"
-              aria-checked={captura_automatica === 1}
-              onPress={() => {
-                seguir();
-                cambiarAjuste('captura_automatica', captura_automatica ? 0 : 1);
-              }}
-              style={({ pressed }) => [styles.auto, captura_automatica ? { backgroundColor: C.destacado } : null, { opacity: pressed ? 0.7 : 1 }]}>
-              <ThemedText type="etiqueta" style={{ color: captura_automatica ? C.sobreDestacado : C.texto, textAlign: 'center' }}>
-                {captura_automatica ? 'Auto: sí' : 'Auto: no'}
-              </ThemedText>
-            </Pressable>
+            {sencilla ? null : (
+              <Pressable
+                accessibilityRole="switch"
+                accessibilityLabel="Captura automática"
+                aria-checked={captura_automatica === 1}
+                onPress={() => {
+                  seguir();
+                  cambiarAjuste('captura_automatica', captura_automatica ? 0 : 1);
+                }}
+                style={({ pressed }) => [styles.auto, captura_automatica ? { backgroundColor: C.destacado } : null, { opacity: pressed ? 0.7 : 1 }]}>
+                <ThemedText type="etiqueta" style={{ color: captura_automatica ? C.sobreDestacado : C.texto, textAlign: 'center' }}>
+                  {captura_automatica ? 'Auto: sí' : 'Auto: no'}
+                </ThemedText>
+              </Pressable>
+            )}
           </View>
         </View>
         <ModosCamara actual="vivo" onCambio={cambiarModo} />

@@ -6,7 +6,7 @@ const AHORA = `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
 export const motivo = (e) =>
   e?.name === 'TimeoutError' || e?.name === 'AbortError'
     ? 'Tardó demasiado en contestar'
-    : String(e?.message ?? e).replace(/https?:\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 160) || 'No contestó';
+    : String(e?.message ?? e).replace(/https?:\S+/g, '').replace(/\s+/g, ' ').trim().slice(0, 300) || 'No contestó';
 
 /**
  * Apunta si una fuente contestó (sin `error`) o falló. No detiene ni tira la consulta: si la base falla,

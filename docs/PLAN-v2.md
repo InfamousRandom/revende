@@ -377,6 +377,7 @@ Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el 
       se busca el código en eBay (`articuloDeCodigo` en `worker/ebay.js`, gratis) y el nombre sale de lo que coinciden los títulos y las
       fichas de varios vendedores (`worker/nombre-comun.js`). Si no coinciden, o falta un dato que cambia el artículo (generación,
       capacidad, "Pro", "Plus"), no contesta: un código da el artículo por verificado. Se guarda 6 h, por la licencia de eBay.
+  - Quedarse sin esas consultas ya no sale como falla (2026-12-31): la pantalla de estado lo dice aparte, 24 h como máximo.
 - [x] Pruebas del respaldo: 320 códigos reales de eBay. En los últimos 52 artículos, que no se usaron para ajustarlo, 34 tenían código: dio
       18 nombres (16 completos y 2 incompletos, ya corregidos: un juguete y una cámara sin decir el lente) y no contestó 16. 17 pruebas con las fuentes caídas o rechazando.
 - [x] **Códigos de barras con el nombre equivocado** (corregido el 2026-12-30; solo servidor, no necesita APK nuevo). Existía desde la Fase 2:
@@ -397,8 +398,9 @@ Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el 
 
 ### Fase 3: cámara en vivo con varios objetos (2026-12-30)
 
-Publicada el 2026-12-30: servidor en producción y app en el APK 6. Probada en la vista previa web con una cámara simulada; **sin probar en
-un celular**. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que las actualizaciones nuevas ya no llegan al APK 5.
+Publicada el 2026-12-30: servidor en producción y app en el APK 6. Probada en la vista previa web con una cámara simulada; **en el celular
+de Pablo no abrió** (ver abajo la corrección del 2026-12-31). Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que las
+actualizaciones nuevas ya no llegan al APK 5.
 
 - [x] **Pantalla en vivo** (`/en-vivo`, modo "En vivo" de la cámara): recuadro y nombre de cada aparato, "Vendí $X" arriba a la izquierda
       (última venta de ese modelo) y "Medio $Y" arriba a la derecha con rango y número de anuncios. Al tocar un objeto: detalle, fuentes,
@@ -416,8 +418,16 @@ un celular**. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así
       versiones que más se anuncian se ofrecen para elegir. Las consolas se buscan en su categoría de eBay y los juegos no cuentan: el
       medio de la Nintendo Switch pasó de $995 a $2,786 y el de la PlayStation 4 de $1,094 a $2,867. Las correas tampoco cuentan.
 - [x] Permiso de cámara negado para siempre: el botón abre los ajustes del celular.
-- [x] Si la cámara no abre o deja de responder, se reintenta sola y luego la pantalla dice por qué ("Detalle: …"): es lo que hay que
-      pedirle a Pablo si falla en su celular.
+- [x] Si la cámara no abre o deja de dar imagen, `vivo/vigia.ts` decide: la abre hasta 3 veces, la última sin leer cuadros (sin recuadros ni
+      captura automática, pero con el botón de foto), y si no se puede la pantalla dice por qué ("Detalle: …"). El motivo y el modelo del
+      celular quedan en la pantalla de estado (`POST /api/estado`, fuente `camara-en-vivo`): es lo primero que hay que ver si falla.
+- [x] **No abría en el celular** (2026-12-31; no necesita APK nuevo, falta que Pablo lo confirme). No era cosa de permisos: al preparar la
+      cámara se mandaba apagar la linterna, y Android lo rechaza si la cámara todavía no enciende ("Camera is not active"). La app tomaba
+      ese error como grave, y cerraba y abría la cámara hasta rendirse. Ahora la linterna se manda hasta que se ve la imagen, y un error ya
+      no cierra la cámara si la imagen llega.
+  - Se reprodujo con una cámara de Android simulada que corre el código real de la biblioteca: con 0.9 s para encender, antes nunca abría.
+  - Pruebas con esa cámara: rápida, lenta (hasta 5 s), ocupada por otra app, sin imagen, sin cuadros, que se congela, que falla al
+    prepararse, linterna, foto, salir a otra app o a otro modo y volver.
 - Pruebas: 4 aparatos con la IA real en una foto; 8 con IA simulada (recuadros a 5 px o menos); 360x640 y 375x812; claro y oscuro.
 - [x] Revisión antes del APK: Lote con correcciones, paquete de Android exportado, `npm run build` y `wrangler deploy --dry-run` bien.
       Avisos de seguridad de npm: 30, los mismos que antes de la cámara; en la app solo entra `semver` y no recibe texto de afuera.
@@ -427,7 +437,7 @@ un celular**. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así
 - [ ] Aparte, después de probar el APK: actualizar Expo (quedan 24 paquetes con versión menor atrasada según `expo install --check`).
 - [x] Pablo autorizó publicar el servidor y compilar el APK (2026-12-30).
 - [x] APK 6 compilado (2026-12-30, 160 MB; la compilación tardó 37 minutos).
-- [ ] **(Pablo)** Instalar el APK 6 y probar la cámara en vivo en el celular.
+- [ ] **(Pablo)** Probar en el celular la cámara en vivo corregida.
 - Límites: el detector de MediaPipe solo conoce 80 clases y casi ninguna es de estos aparatos, y el de ML Kit sigue 5 objetos como máximo
   y no dice qué son; por eso identifica la IA y el celular solo sigue. Si la cámara se mueve mucho o hay poca textura, los recuadros se
   pierden. Un aparato cambiado por otro muy parecido puede no notarse. La primera identificación tarda unos segundos (lo instantáneo es

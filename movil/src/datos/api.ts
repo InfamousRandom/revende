@@ -619,6 +619,8 @@ export type FuenteApi = {
   bien: string | null;
   falla: string | null;
   error: string | null;
+  /** Algo que conviene saber y no es una falla, como que se acabó lo gratis del día. */
+  aviso?: string | null;
 };
 export type EstadoApi = {
   fuentes: FuenteApi[];
@@ -630,4 +632,10 @@ export type EstadoApi = {
 /** Qué fuente, IA o tarea falló y cuándo, y cuánto queda de lo que tiene límite. No gasta consultas. */
 export function leerEstado() {
   return llamar<EstadoApi>('/api/estado');
+}
+
+/** Apunta en el servidor si la cámara en vivo abrió (null) o por qué no, y en qué celular: se ve en la pantalla de estado. */
+export function avisarCamara(falla: string | null) {
+  const celular = Platform.OS === 'android' ? `${Platform.constants.Brand} ${Platform.constants.Model}, Android ${Platform.constants.Release}` : 'Navegador';
+  return llamar<{ ok: true }>('/api/estado', conJson('POST', { fuente: 'camara-en-vivo', error: falla && `${celular}: ${falla}` }));
 }

@@ -9,7 +9,7 @@ import { cartas, leerFotoPokemon } from './cartas.js';
 import { guiaPokemon, prepararGuia } from './guia-pokemon.js';
 import { identificarDeportiva, preciosDeportivas } from './deportivas.js';
 import { ebay } from './ebay.js';
-import { estado, leerCuota } from './estado.js';
+import { apuntar, estado, leerCuota } from './estado.js';
 import { inventario } from './inventario.js';
 import { corregir, reconocer, soloDispositivo } from './reconocer.js';
 import { historial, esRutaHistorial, productosDelCatalogo } from './historial.js';
@@ -696,7 +696,8 @@ async function manejar(request, env, url) {
       if (sinPermiso) return sinPermiso;
       if (url.pathname.startsWith('/api/inventario')) return await inventario(request, env, url);
       if (url.pathname === '/api/ajustes') return await ajustes(request, env);
-      return request.method === 'GET' ? await estado(env) : json({ ok: false, error: 'Usa GET' }, 405);
+      if (request.method === 'POST') return await apuntar(request, env);
+      return request.method === 'GET' ? await estado(env) : json({ ok: false, error: 'Usa GET o POST' }, 405);
     } catch (e) {
       console.error(url.pathname, String(e));
       return json({ ok: false, error: 'Error interno' }, 500);

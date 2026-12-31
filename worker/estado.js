@@ -1,6 +1,7 @@
 // Revende 3, Fase 2: pantalla de estado. Dice qué fuente, IA o tarea falló y cuándo, y cuánto queda de lo
 // que tiene límite. Solo lee lo que apuntó anotar.js: abrirla no gasta consultas de precios ni de IA.
 import { anotar } from './anotar.js';
+import { SIN_CONSULTAS } from './catalogo.js';
 import { fechaDeGuia } from './guia-pokemon.js';
 import { usoDeIa } from './reconocer.js';
 import { json } from './util.js';
@@ -21,7 +22,10 @@ const FUENTES = [
   { id: 'respaldo-inventario', nombre: 'Respaldo', uso: 'Copia de todos tus datos, cada noche', lista: con('TRABAJOS', 'FOTOS_ARTICULOS'), horas: 36 },
   { id: 'tcgdex', nombre: 'TCGdex', uso: 'Cartas Pokémon mientras no hay guía' },
   { id: 'cambio', nombre: 'Tipo de cambio', uso: 'Pasar a pesos las cartas Pokémon' },
+  { id: 'camara-en-vivo', nombre: 'Cámara en vivo', uso: 'Reconocer varios aparatos a la vez, en tu celular' },
 ];
+/** Lo que no pasa en el servidor: el celular avisa si funcionó o por qué no. */
+const DEL_CELULAR = ['camara-en-vivo'];
 
 /** Búsquedas que quedan en SerpApi (consultar la cuenta no gasta); null si no contestó. */
 export async function leerCuota(env) {
@@ -60,8 +64,23 @@ export async function estado(env) {
       falla = new Date(Date.parse(bien) + 24 * HORA).toISOString();
       error = 'No corrió cuando debía';
     }
+    // `aviso` va aparte de `situacion`: la app ya instalada solo conoce las cuatro de abajo.
+    let aviso = null;
+    if (error === SIN_CONSULTAS) {
+      const sigue = !(bien > falla) && Date.now() - Date.parse(falla) < 24 * HORA;
+      if (sigue) aviso = 'Llegó a su límite gratis del día. Mientras, los códigos se buscan en Mercado Libre y en eBay.';
+      falla = error = null;
+    }
     const situacion = lista && !lista(env) ? 'sin-llave' : falla && (!bien || falla > bien) ? 'falla' : bien ? 'bien' : 'sin-uso';
-    return { id, nombre, uso, situacion, bien, falla, error };
+    return { id, nombre, uso, situacion, bien, falla, error, aviso };
   });
   return json({ ok: true, fuentes, busquedas, ia, guia });
+}
+
+/** POST /api/estado { fuente, error }: `error` null = funcionó. */
+export async function apuntar(request, env) {
+  const { fuente, error } = (await request.json().catch(() => null)) ?? {};
+  if (!DEL_CELULAR.includes(fuente) || (error !== null && typeof error !== 'string')) return json({ ok: false, error: 'No se entiende el aviso' }, 400);
+  await anotar(env, fuente, error || null);
+  return json({ ok: true });
 }

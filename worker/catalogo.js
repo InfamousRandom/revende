@@ -157,27 +157,29 @@ async function deMercadoLibre(env, c) {
   return { nombre, marca, modelo, linea, fuente: 'Mercado Libre', ...juego };
 }
 
+/** Llegó a su límite gratis. No es que falle: la pantalla de estado (estado.js) lo dice aparte. */
+export const SIN_CONSULTAS = 'Se acabaron las consultas de códigos de hoy';
+
 /** Lo que dice UPCitemdb de ese código, o null si no lo conoce. Lanza el error si no pudo contestar. */
 async function deUpcitemdb(env, c, otraVez = true) {
+  let seguidos = false; // pide esperar un minuto: tampoco es una falla
   try {
     const r = await fetch(`https://api.upcitemdb.com/prod/trial/lookup?upc=${c}`, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(6_000) });
     const d = await r.json().catch(() => ({}));
-    if (r.status === 429 && d.code === 'TOO_FAST') {
-      otraVez = false;
-      throw new Error('Muchos códigos seguidos. Espera un minuto');
-    }
-    if (r.status === 429) throw new Error('Se acabaron las consultas de códigos de hoy');
+    seguidos = r.status === 429 && d.code === 'TOO_FAST';
+    if (seguidos) throw new Error('Muchos códigos seguidos. Espera un minuto');
+    if (r.status === 429) throw new Error(SIN_CONSULTAS);
     if (r.status >= 500) throw new Error(`Respondió con error (${r.status})`);
     anotar(env, 'upcitemdb');
     const item = d.items?.[0];
     return item?.title ? { nombre: item.title.slice(0, 120), marca: item.brand || null, modelo: item.model || null, fuente: 'UPCitemdb' } : null;
   } catch (e) {
     // Sus 100 consultas al día se cuentan por conexión y el servidor comparte la suya con otros: a la segunda suele tocar otra.
-    if (otraVez && e.name !== 'TimeoutError') {
+    if (otraVez && !seguidos && e.name !== 'TimeoutError') {
       await new Promise((listo) => setTimeout(listo, 400));
       return deUpcitemdb(env, c, false);
     }
-    anotar(env, 'upcitemdb', e);
+    if (!seguidos) anotar(env, 'upcitemdb', e);
     throw e;
   }
 }

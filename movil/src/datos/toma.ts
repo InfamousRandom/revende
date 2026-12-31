@@ -255,8 +255,11 @@ export async function codigoEnVivo(codigo: string, lugar: Lugar | null, para: nu
 // Mientras más se sabe del modelo, mejor: exacto, familia, solo qué es.
 const detalle = (o: Pick<Objeto, 'familia' | 'sinModelo'>) => (o.sinModelo ? 0 : o.familia ? 1 : 2);
 
-/** Identifica todo lo que se ve en una foto con una sola consulta y lo junta con lo que ya había en la toma. */
-export async function identificarFoto(uri: string, ref: Referencia): Promise<Salida> {
+/**
+ * Identifica todo lo que se ve en una foto con una sola consulta y lo junta con lo que ya había en la toma.
+ * Sin `ref` (la cámara no pudo leer los cuadros) no hay recuadros y cada foto es una toma aparte.
+ */
+export async function identificarFoto(uri: string, numero: number, ref: Referencia | null): Promise<Salida> {
   const foto = await abrirFoto(uri);
   const [paraIa, grande] = await Promise.all([copiar(foto, 1024), copiar(foto)]);
   const terminar = (s: Salida) => {
@@ -278,21 +281,22 @@ export async function identificarFoto(uri: string, ref: Referencia): Promise<Sal
   const { uso } = r.datos;
   if (uso) cambiar({ fotosHoy: uso.gemini + uso['gemini-dos'] + uso.respaldo });
   const fotosDeAntes = referencias;
-  referencias = [...referencias.filter((x) => x.foto !== ref.foto), ref].slice(-MAX_REFERENCIAS);
+  if (ref) referencias = [...referencias.filter((x) => x.foto !== numero), ref].slice(-MAX_REFERENCIAS);
+  const escena = ref?.escena ?? numero;
   if (!r.datos.objetos.length) return terminar({ que: 'sin-aparatos', mensaje: 'No se ven aparatos en la foto.' });
 
   const vistos = sinRepetir(
     r.datos.objetos.map(conCorreccion).map((visto) => {
       const [arriba, izquierda, abajo, derecha] = (visto.recuadro ?? [0, 0, 0, 0]).map((v) => v / 1000);
-      const lugar = visto.recuadro ? aLaEscena(ref.base, izquierda, arriba, derecha, abajo) : { x: 0, y: 0, ancho: 0, alto: 0 };
-      return { ...lugar, foto: ref.foto, escena: ref.escena, nombre: visto.nombre, visto };
+      const lugar = visto.recuadro && ref ? aLaEscena(ref.base, izquierda, arriba, derecha, abajo) : { x: 0, y: 0, ancho: 0, alto: 0 };
+      return { ...lugar, foto: numero, escena, nombre: visto.nombre, visto };
     }),
   );
 
   // Los códigos leídos antes de la primera foto pasan a esta toma.
-  if (!toma.escena) cambiar({ objetos: toma.objetos.map((o) => (o.escena ? o : { ...o, escena: ref.escena })) });
-  const { parejas, seFueron } = unir(toma.objetos.filter((o) => !o.seFue), vistos, ref.ausentes);
-  cambiar({ escena: ref.escena, objetos: toma.objetos.map((o) => (seFueron.includes(o.id) ? { ...o, seFue: true } : o)) });
+  if (!toma.escena) cambiar({ objetos: toma.objetos.map((o) => (o.escena ? o : { ...o, escena })) });
+  const { parejas, seFueron } = unir(toma.objetos.filter((o) => !o.seFue), vistos, ref?.ausentes ?? []);
+  cambiar({ escena, objetos: toma.objetos.map((o) => (seFueron.includes(o.id) ? { ...o, seFue: true } : o)) });
 
   const porRevisar: { id: number; recuadro: api.ObjetoReconocido['recuadro'] }[] = [];
   vistos.forEach(({ visto, ...lugar }, i) => {
@@ -315,7 +319,7 @@ export async function identificarFoto(uri: string, ref: Referencia): Promise<Sal
     }
     // Es el mismo de antes: se actualiza su lugar. Lo que dijo la IA solo cambia si ahora sabe más
     // (o igual, pero viéndolo más de cerca); lo verificado no se toca.
-    const deCerca = lugar.ancho > 0 && acercamiento(ref) > 1.25 * acercamiento(fotosDeAntes.find((x) => x.foto === conocido.foto) ?? ref);
+    const deCerca = ref !== null && lugar.ancho > 0 && acercamiento(ref) > 1.25 * acercamiento(fotosDeAntes.find((x) => x.foto === conocido.foto) ?? ref);
     const mejora = !conocido.verificado && (detalle(datos) > detalle(conocido) || (deCerca && detalle(datos) === detalle(conocido) && datos.nombre !== conocido.nombre));
     cambiarObjeto(conocido.id, { ...lugar, ...(mejora ? { ...datos, precio } : {}) });
     if (mejora && precio === 'buscando') buscarPrecio(conocido.id);

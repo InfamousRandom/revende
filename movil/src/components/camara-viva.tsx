@@ -3,13 +3,13 @@
  * llegan los avisos. Nunca debe estar abierta al mismo tiempo que la de expo-camera: la que se cierra después apaga
  * también a la otra. La versión del navegador está en `camara-viva.web.tsx`.
  */
-import { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { StyleSheet } from 'react-native';
-import { Camera, CommonResolutions, useCameraDevice, useFrameOutput, usePhotoOutput, type CameraRef, type Frame } from 'react-native-vision-camera';
+import { Camera, CommonResolutions, useFrameOutput, usePhotoOutput, type CameraFrameOutput, type CameraRef, type Frame } from 'react-native-vision-camera';
 import { useBarcodeScanner, type TargetBarcodeFormat } from 'react-native-vision-camera-barcode-scanner';
 import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
 
-import type { PropsCamara } from '@/vivo/camara';
+import type { AvisosCamara, PropsCamara } from '@/vivo/camara';
 import { crearLector, leerCuadro, SIN_ORDENES, verCodigo, type Lector, type Novedades, type Ordenes } from '@/vivo/lector';
 import { crearMandos } from '@/vivo/mandos';
 import type { Lugar } from '@/vivo/unir';
@@ -37,32 +37,53 @@ function crearBuzon() {
   return { ordenes, version, mandos };
 }
 
-export default function CamaraViva({ ref, marcas, control, referencias, linterna, posiciones, ...avisos }: PropsCamara) {
-  const device = useCameraDevice('back');
-  const hayLinterna = device?.hasTorch ?? false;
-  const camara = useRef<CameraRef>(null);
-  const tamano = useRef({ ancho: 0, alto: 0 });
+type PropsImagen = Pick<PropsCamara, 'ref' | 'linterna'> & {
+  recibe: RefObject<AvisosCamara | null>;
+  seVe: boolean;
+  onVerse: (seVe: boolean) => void;
+};
+
+export default function CamaraViva({ ref, conLector, marcas, control, referencias, linterna, posiciones, ...avisos }: PropsCamara) {
   const [seVe, setSeVe] = useState(false);
+  // Las funciones que usa el hilo no pueden cambiar: habría que volver a mandarle todo. Y lo que llegue ya cerrada no cuenta.
+  const recibe = useRef<AvisosCamara | null>(avisos);
+  useLayoutEffect(() => {
+    recibe.current = avisos;
+  });
+  useEffect(
+    () => () => {
+      recibe.current = null;
+    },
+    [],
+  );
+  const imagen: PropsImagen = { ref, linterna, recibe, seVe, onVerse: setSeVe };
+  return conLector ? <ConLector {...imagen} marcas={marcas} control={control} referencias={referencias} posiciones={posiciones} /> : <Imagen {...imagen} />;
+}
+
+/** Además de la imagen, lee cada cuadro: recuadros, captura automática y códigos de barras. */
+function ConLector({ marcas, control, referencias, posiciones, ...imagen }: PropsImagen & Pick<PropsCamara, 'marcas' | 'control' | 'referencias' | 'posiciones'>) {
+  const { recibe, onVerse } = imagen;
   const [{ ordenes, version, mandos }] = useState(crearBuzon);
   const [deAntes] = useState(referencias);
   const escaner = useBarcodeScanner({ barcodeFormats: CODIGOS });
 
-  // Las funciones que usa el hilo no pueden cambiar: habría que volver a mandarle todo.
-  const recibe = useRef(avisos);
-  useEffect(() => {
-    recibe.current = avisos;
-  });
   const alCambiar = useCallback(
     ({ referencia, escena, aviso }: Omit<Novedades, 'posiciones'>) => {
       if (referencia) mandos.recibir(referencia);
-      if (escena !== null) recibe.current.onEscena(escena);
-      if (aviso) recibe.current.onAviso(aviso);
+      if (escena !== null) recibe.current?.onEscena(escena);
+      if (aviso) recibe.current?.onAviso(aviso);
     },
-    [mandos],
+    [mandos, recibe],
   );
-  const alLeerCodigo = useCallback((codigo: string, lugar: Lugar | null) => recibe.current.onCodigo(codigo, lugar), []);
-  const alMedir = useCallback((medida: string) => recibe.current.onMedida(medida), []);
-  const alTropezar = useCallback((mensaje: string) => recibe.current.onTropiezo(mensaje), []);
+  const alLeerCodigo = useCallback((codigo: string, lugar: Lugar | null) => recibe.current?.onCodigo(codigo, lugar), [recibe]);
+  const alMedir = useCallback(
+    (medida: string) => {
+      onVerse(true); // si llegan cuadros hay imagen, aunque Android no lo haya avisado
+      recibe.current?.onMedida(medida);
+    },
+    [recibe, onVerse],
+  );
+  const alTropezar = useCallback((mensaje: string) => recibe.current?.onTropiezo(mensaje), [recibe]);
 
   const onFrame = useCallback(
     (frame: Frame) => {
@@ -115,7 +136,8 @@ export default function CamaraViva({ ref, marcas, control, referencias, linterna
       } catch (e) {
         if (!memoria.avisado) {
           memoria.avisado = true;
-          scheduleOnRN(alTropezar, e instanceof Error ? `${e.message} ${(e.stack ?? '').split('\n').slice(0, 3).join(' ')}` : String(e));
+          // Qué falló y en qué función.
+          scheduleOnRN(alTropezar, [String(e), ...(e instanceof Error ? (e.stack ?? '').split('\n').slice(1, 3) : [])].join(' '));
         }
       } finally {
         frame.dispose();
@@ -132,26 +154,43 @@ export default function CamaraViva({ ref, marcas, control, referencias, linterna
     onFrameDropped: nada,
     onFrame,
   });
+  useEffect(() => mandos.poner({ marcas, control }), [mandos, marcas, control]);
+
+  return <Imagen {...imagen} cuadros={cuadros} mandos={mandos} />;
+}
+
+/** La imagen, la foto, la linterna y el enfoque. Sola también sirve, para celulares que no pueden leer los cuadros. */
+function Imagen({ ref, linterna, recibe, seVe, onVerse, cuadros, mandos }: PropsImagen & { cuadros?: CameraFrameOutput; mandos?: ReturnType<typeof crearMandos> }) {
+  const camara = useRef<CameraRef>(null);
+  const tamano = useRef({ ancho: 0, alto: 0 });
+  const prendida = useRef(false);
   const fotos = usePhotoOutput({ targetResolution: CommonResolutions.QHD_4_3, containerFormat: 'jpeg', quality: 0.9, qualityPrioritization: 'balanced' });
 
-  useEffect(() => mandos.poner({ marcas, control }), [mandos, marcas, control]);
   useEffect(() => {
-    if (seVe) recibe.current.onLista({ linterna: hayLinterna });
-  }, [seVe, hayLinterna]);
+    recibe.current?.onLista(seVe ? { linterna: camara.current?.controller?.device.hasTorch ?? false } : null);
+  }, [recibe, seVe]);
+  // La linterna se manda hasta que se ve la imagen: antes, Android la rechaza con un error aunque sea para apagarla. Por eso
+  // tampoco se usa `torchMode`, que la manda en cuanto se prepara la cámara.
+  useEffect(() => {
+    if (!seVe) prendida.current = false;
+    if (!seVe || linterna === prendida.current) return;
+    prendida.current = linterna;
+    camara.current?.controller?.setTorchMode(linterna ? 'on' : 'off').catch(nada);
+  }, [seVe, linterna]);
 
   useImperativeHandle(
     ref,
     () => ({
       async tomar(foto) {
-        if (foto) mandos.marcar(foto, 1);
+        if (foto) mandos?.marcar(foto, 1);
         const archivo = await fotos.capturePhotoToFile(
           { flashMode: 'off', enableShutterSound: false },
           // Entre el toque y la foto la mano se mueve: se vuelve a marcar justo cuando sale.
-          { onWillCapturePhoto: () => foto && mandos.marcar(foto, 2) },
+          { onWillCapturePhoto: () => foto && mandos?.marcar(foto, 2) },
         );
-        return { uri: `file://${archivo.filePath}`, referencia: foto ? await mandos.referenciaDe(foto) : null };
+        return { uri: `file://${archivo.filePath}`, referencia: foto && mandos ? await mandos.referenciaDe(foto) : null };
       },
-      olvidar: mandos.olvidar,
+      olvidar: (foto) => mandos?.olvidar(foto),
       enfocar(x, y) {
         camara.current?.focusTo({ x: x * tamano.current.ancho, y: y * tamano.current.alto }).catch(nada);
       },
@@ -163,19 +202,21 @@ export default function CamaraViva({ ref, marcas, control, referencias, linterna
     <Camera
       ref={camara}
       style={StyleSheet.absoluteFill}
-      device={device ?? 'back'}
+      device="back"
       isActive
-      outputs={[cuadros, fotos]}
+      outputs={cuadros ? [cuadros, fotos] : [fotos]}
       resizeMode="contain"
       orientationSource="interface"
-      torchMode={linterna && hayLinterna ? 'on' : 'off'}
       onLayout={({ nativeEvent: { layout } }) => {
         tamano.current = { ancho: layout.width, alto: layout.height };
       }}
       // Las dos juntas: con una sola, la librería falla al cerrar.
-      onPreviewStarted={() => setSeVe(true)}
-      onPreviewStopped={() => setSeVe(false)}
-      onError={(e) => recibe.current.onFalla(e.message)}
+      onPreviewStarted={() => onVerse(true)}
+      onPreviewStopped={() => onVerse(false)}
+      onConfigured={() => recibe.current?.onPaso('preparada')}
+      onStarted={() => recibe.current?.onPaso('encendida')}
+      onInterruptionStarted={() => recibe.current?.onPaso('ocupada')}
+      onError={(e) => recibe.current?.onFalla(e.message)}
     />
   );
 }

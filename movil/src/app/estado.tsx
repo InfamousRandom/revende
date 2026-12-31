@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDashed, KeyRound, TriangleAlert, type LucideIcon } from 'lucide-react-native';
+import { CircleCheck, CircleDashed, Hourglass, KeyRound, TriangleAlert, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 
@@ -102,7 +102,7 @@ export default function Estado() {
 
             <Tarjeta style={{ gap: Spacing.lg }}>
               {fuentes.map((f) => (
-                <Fuente key={f.id} f={f} extra={f.id === 'guia-pokemon' && datos.guia ? `${datos.guia.cartas.toLocaleString('es-MX')} cartas con precios del ${fechaCorta(datos.guia.fecha.slice(0, 10))}` : null} />
+                <Fuente key={f.id} f={f} extra={f.aviso ?? (f.id === 'guia-pokemon' && datos.guia ? `${datos.guia.cartas.toLocaleString('es-MX')} cartas con precios del ${fechaCorta(datos.guia.fecha.slice(0, 10))}` : null)} />
               ))}
             </Tarjeta>
           </>
@@ -137,6 +137,7 @@ function Limite({ titulo, texto, detalle, queda, pocas }: { titulo: string; text
   );
 }
 
+const CON_AVISO = { Icono: Hourglass, color: 'textoSecundario' } as const;
 const SITUACION: Record<FuenteApi['situacion'], { Icono: LucideIcon; color: 'dinero' | 'peligro' | 'textoTenue' }> = {
   bien: { Icono: CircleCheck, color: 'dinero' },
   falla: { Icono: TriangleAlert, color: 'peligro' },
@@ -146,7 +147,7 @@ const SITUACION: Record<FuenteApi['situacion'], { Icono: LucideIcon; color: 'din
 
 function Fuente({ f, extra }: { f: FuenteApi; extra: string | null }) {
   const theme = useTheme();
-  const { Icono, color } = SITUACION[f.situacion];
+  const { Icono, color } = f.aviso ? CON_AVISO : SITUACION[f.situacion];
   return (
     <View style={styles.fuente}>
       <Icono size={IconSize.md} color={theme[color]} />

@@ -71,6 +71,7 @@ producción hasta que la versión web de 2.0 la reemplace.
 - Precio medio, ajustes y estado (Revende 3, Fase 2), solo con el código del dispositivo: `/api/ajustes` (`worker/ajustes.js`, tabla `ajustes`:
   porcentajes por estado y `dias_cache`) y `/api/estado` (`worker/estado.js`, tabla `estado_fuentes`). Toda fuente externa nueva debe
   apuntar si contestó o falló con `anotar(env, 'fuente', error?)` (`worker/anotar.js`) y estar en la lista `FUENTES` de `estado.js`.
+  Acabarse lo gratis del día no es falla: va en `aviso`. `situacion` solo puede ser `bien`, `falla`, `sin-uso` o `sin-llave`: otra tumba la app ya instalada.
   `/api/codigo` da `busqueda`, el nombre corto con el que se buscan precios y se guarda el artículo. Pregunta a la vez a Mercado
   Libre y a eBay (`anunciosDeCodigo`), y a UPCitemdb solo si no alcanzan. Manda lo que coinciden varios vendedores (`worker/nombre-comun.js`);
   si no, el catálogo, pero solo si concuerda con los anuncios (`worker/nombre-catalogo.js`), porque a veces trae otro artículo. Ante la duda
@@ -100,6 +101,9 @@ producción hasta que la versión web de 2.0 la reemplace.
   hilo de la cámara). Una foto por toma a `/api/reconocer`, nunca video ni SerpApi. Usa `react-native-vision-camera` 5: solo existe desde el APK 6,
   y las actualizaciones nuevas ya no llegan al APK 5.
   - La cámara en vivo y la de siempre (expo-camera) no pueden estar abiertas a la vez: al cambiar de modo se cierra una, se espera y se abre la otra.
+  - A la cámara no se le manda nada (linterna, enfoque) hasta que se ve la imagen, y nunca se usa `torchMode`: Android lo rechaza con un error
+    mientras enciende. Un error no la cierra si la imagen llega; qué hacer si no abre lo decide `vivo/vigia.ts`, y el motivo se apunta con
+    `POST /api/estado` (pantalla de estado), porque en la computadora no se puede probar la cámara de verdad.
   - En `motor.ts` y `lector.ts` cada función `'worklet'` va escrita después de las que usa; si no, falla solo en el celular.
   - `react-native-vision-camera-resizer` no sirve: pide Android más nuevo que el mínimo de la app.
   - Las correcciones de Pablo se aplican con `conCorreccion` y se guardan con `recordarModelo` (`datos/busqueda.ts`); el resultado sigue aproximado.
