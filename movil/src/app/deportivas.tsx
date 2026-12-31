@@ -80,7 +80,7 @@ export default function Deportivas() {
       const reducidas = await Promise.all(fotos.map((f) => reducirFoto(f)));
       const r = await api.identificarDeportiva(reducidas);
       if (!r.ok) {
-        const lineas = (await Promise.all(reducidas.map((f) => leerEtiqueta(f)))).flat();
+        const lineas = (await Promise.all(reducidas.map((f) => leerEtiqueta(f)))).flatMap((l) => l ?? []);
         const error = r.status === 0 ? 'No hay señal para identificar la tarjeta.' : r.error;
         return setEstado({ paso: 'falla', error, parecidas: await coincidencias(lineas) });
       }

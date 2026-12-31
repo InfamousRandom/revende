@@ -12,6 +12,7 @@ import { PantallaVacia } from '@/components/pantalla-vacia';
 import { ThemedText } from '@/components/themed-text';
 import { Boton } from '@/components/ui';
 import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { avisarDelCelular } from '@/datos/api';
 import { USAR_DATOS_DE_EJEMPLO } from '@/datos/ejemplo';
 import { agregarAlLote, useLote } from '@/datos/lote';
 import { usePermisoCamara } from '@/hooks/use-permiso-camara';
@@ -135,6 +136,7 @@ export default function Capturar() {
 
   const alLeerCodigo = ({ data }: BarcodeScanningResult) => {
     if (leido.current || !/^\d{8,14}$/.test(data)) return;
+    avisarDelCelular('lector-codigos', null);
     if (modo === 'lote') {
       if (agregarAlLote({ tipo: 'codigo', codigo: data })) avisarAgregado(`Código ${data} agregado (${lote.length + 1})`);
       return;

@@ -255,6 +255,18 @@ export async function codigoEnVivo(codigo: string, lugar: Lugar | null, para: nu
 // Mientras más se sabe del modelo, mejor: exacto, familia, solo qué es.
 const detalle = (o: Pick<Objeto, 'familia' | 'sinModelo'>) => (o.sinModelo ? 0 : o.familia ? 1 : 2);
 
+let advertido = false;
+/**
+ * Por qué no se manda la foto a la IA; null si se puede. Si el lector falló no se sabe si trae una contraseña: se advierte una
+ * vez, antes de mandar la primera, y de ahí en adelante ya se manda.
+ */
+function porContrasena(lineas: string[] | null, siSeLee: string): Salida | null {
+  if (traeContrasena(lineas)) return { que: 'contrasena', mensaje: siSeLee };
+  if (lineas || advertido) return null;
+  advertido = true;
+  return { que: 'contrasena', mensaje: 'Tu celular no puede revisar si se ve una contraseña, como la del WiFi. Si hay una, tápala, y toma otra vez la foto.' };
+}
+
 /**
  * Identifica todo lo que se ve en una foto con una sola consulta y lo junta con lo que ya había en la toma.
  * Sin `ref` (la cámara no pudo leer los cuadros) no hay recuadros y cada foto es una toma aparte.
@@ -268,9 +280,10 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     return s;
   };
   const lineas = await leerEtiqueta(grande);
-  if (traeContrasena(lineas)) {
+  const noSeManda = porContrasena(lineas, 'Se alcanza a leer una contraseña, como la del WiFi, y esa foto no se manda. Tápala o mueve la cámara.');
+  if (noSeManda) {
     borrarFoto(paraIa);
-    return terminar({ que: 'contrasena', mensaje: 'Se alcanza a leer una contraseña, como la del WiFi, y esa foto no se manda. Tápala o mueve la cámara.' });
+    return terminar(noSeManda);
   }
   const r = await reconocerUnaVez([uri], [paraIa]);
   borrarFoto(paraIa);
@@ -326,7 +339,7 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     if (!conocido.imagen || deCerca || !conocido.verificado) porRevisar.push({ id: conocido.id, recuadro: visto.recuadro });
   });
 
-  void revisarDeCerca(foto, grande, lineas, porRevisar, vistos.length)
+  void revisarDeCerca(foto, grande, lineas ?? [], porRevisar, vistos.length)
     .catch(() => {})
     .then(() => {
       foto.release();
@@ -361,7 +374,7 @@ async function revisarDeCerca(
       if (codigo) recortes.push({ id, codigo, area: o.ancho * o.alto });
     }
     if (!hayNumero) continue;
-    const v = await deLaEtiqueta(soloNombres(o), cuantos === 1 ? lineas : await leerEtiqueta(imagen));
+    const v = await deLaEtiqueta(soloNombres(o), cuantos === 1 ? lineas : ((await leerEtiqueta(imagen)) ?? []));
     if (v && !leer(id)?.verificado) ponerModelo(id, v);
   }
   // Si dos recortes se enciman, el código es del más chico.
@@ -401,12 +414,12 @@ async function conSuEtiqueta(o: Objeto, uri: string, grande: string, chica: stri
   const porCodigo = codigo ? await delCodigo(codigo) : null;
   if (porCodigo?.ok) return usar(porCodigo.datos);
 
-  const lineas = await leerEtiqueta(grande);
+  const leidas = await leerEtiqueta(grande);
+  const lineas = leidas ?? [];
   const directo = await deLaEtiqueta(soloNombres(o), lineas);
   if (directo) return usar(directo);
-  if (traeContrasena(lineas)) {
-    return { que: 'contrasena', mensaje: 'En la etiqueta se alcanza a leer una contraseña y esa foto no se manda. Tápala y toma otra.' };
-  }
+  const noSeManda = porContrasena(leidas, 'En la etiqueta se alcanza a leer una contraseña y esa foto no se manda. Tápala y toma otra.');
+  if (noSeManda) return noSeManda;
   const suFoto = o.imagen ? await reducida(o.imagen) : null;
   const r = await reconocerUnaVez(suFoto ? [o.imagen!, uri] : [uri], suFoto ? [suFoto, chica] : [chica]);
   if (suFoto) borrarFoto(suFoto);

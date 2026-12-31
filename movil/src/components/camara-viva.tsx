@@ -6,9 +6,10 @@
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { StyleSheet } from 'react-native';
 import { Camera, CommonResolutions, useFrameOutput, usePhotoOutput, type CameraFrameOutput, type CameraRef, type Frame } from 'react-native-vision-camera';
-import { useBarcodeScanner, type TargetBarcodeFormat } from 'react-native-vision-camera-barcode-scanner';
+import { createBarcodeScanner, type TargetBarcodeFormat } from 'react-native-vision-camera-barcode-scanner';
 import { createSynchronizable, scheduleOnRN } from 'react-native-worklets';
 
+import { avisarDelCelular } from '@/datos/api';
 import type { AvisosCamara, PropsCamara } from '@/vivo/camara';
 import { crearLector, leerCuadro, SIN_ORDENES, verCodigo, type Lector, type Novedades, type Ordenes } from '@/vivo/lector';
 import { crearMandos } from '@/vivo/mandos';
@@ -20,7 +21,7 @@ const CADA_CODIGO = 5; // cuadros
 const CADA_MEDIDA = 2000; // ms
 
 /** Lo que el hilo de la cámara recuerda de un cuadro a otro. */
-type Hilo = { lector: Lector; version: number; ultimo: number; cuadros: number; desde: number; hechos: number; suma: number; peor: number };
+type Hilo = { lector: Lector; version: number; ultimo: number; cuadros: number; desde: number; hechos: number; suma: number; peor: number; sinCodigos: boolean };
 type Memoria = { camaraViva?: Hilo; avisado?: boolean };
 
 const nada = () => {};
@@ -35,6 +36,15 @@ function crearBuzon() {
     version.setBlocking(++v);
   });
   return { ordenes, version, mandos };
+}
+
+/** El lector de códigos de barras es de Google y puede no arrancar en un celular: los recuadros no dependen de él. */
+function crearEscaner() {
+  try {
+    return { escaner: createBarcodeScanner({ barcodeFormats: CODIGOS }), falla: null };
+  } catch (e) {
+    return { escaner: null, falla: e };
+  }
 }
 
 type PropsImagen = Pick<PropsCamara, 'ref' | 'linterna'> & {
@@ -65,7 +75,10 @@ function ConLector({ marcas, control, referencias, posiciones, ...imagen }: Prop
   const { recibe, onVerse } = imagen;
   const [{ ordenes, version, mandos }] = useState(crearBuzon);
   const [deAntes] = useState(referencias);
-  const escaner = useBarcodeScanner({ barcodeFormats: CODIGOS });
+  const [{ escaner, falla }] = useState(crearEscaner);
+  useEffect(() => {
+    if (falla) avisarDelCelular('lector-codigos', falla);
+  }, [falla]);
 
   const alCambiar = useCallback(
     ({ referencia, escena, aviso }: Omit<Novedades, 'posiciones'>) => {
@@ -75,7 +88,13 @@ function ConLector({ marcas, control, referencias, posiciones, ...imagen }: Prop
     },
     [mandos, recibe],
   );
-  const alLeerCodigo = useCallback((codigo: string, lugar: Lugar | null) => recibe.current?.onCodigo(codigo, lugar), [recibe]);
+  const alLeerCodigo = useCallback(
+    (codigo: string, lugar: Lugar | null) => {
+      avisarDelCelular('lector-codigos', null);
+      recibe.current?.onCodigo(codigo, lugar);
+    },
+    [recibe],
+  );
   const alMedir = useCallback(
     (medida: string) => {
       onVerse(true); // si llegan cuadros hay imagen, aunque Android no lo haya avisado
@@ -84,6 +103,7 @@ function ConLector({ marcas, control, referencias, posiciones, ...imagen }: Prop
     [recibe, onVerse],
   );
   const alTropezar = useCallback((mensaje: string) => recibe.current?.onTropiezo(mensaje), [recibe]);
+  const alFallarCodigos = useCallback((mensaje: string) => avisarDelCelular('lector-codigos', mensaje), []);
 
   const onFrame = useCallback(
     (frame: Frame) => {
@@ -93,7 +113,7 @@ function ConLector({ marcas, control, referencias, posiciones, ...imagen }: Prop
         const t = Date.now();
         let h = memoria.camaraViva;
         if (!h) {
-          h = { lector: crearLector(deAntes), version: 0, ultimo: 0, cuadros: 0, desde: t - CADA_MEDIDA, hechos: 0, suma: 0, peor: 0 };
+          h = { lector: crearLector(deAntes), version: 0, ultimo: 0, cuadros: 0, desde: t - CADA_MEDIDA, hechos: 0, suma: 0, peor: 0, sinCodigos: false };
           memoria.camaraViva = h;
         }
         if (t - h.ultimo < CADA) return;
@@ -110,13 +130,18 @@ function ConLector({ marcas, control, referencias, posiciones, ...imagen }: Prop
         if (n.posiciones) posiciones.set(n.posiciones);
         if (n.aviso || n.escena !== null || n.referencia) scheduleOnRN(alCambiar, { aviso: n.aviso, escena: n.escena, referencia: n.referencia });
 
-        if (h.cuadros % CADA_CODIGO === 0) {
-          for (const c of escaner.scanCodes(frame)) {
-            const codigo = c.rawValue;
-            if (!codigo || !/^\d{8,14}$/.test(codigo)) continue;
-            const { left, right, top, bottom } = c.boundingBox;
-            const leido = verCodigo(h.lector, codigo, { izquierda: left / width, arriba: top / height, derecha: right / width, abajo: bottom / height }, t);
-            if (leido) scheduleOnRN(alLeerCodigo, codigo, leido.lugar);
+        if (escaner && !h.sinCodigos && h.cuadros % CADA_CODIGO === 0) {
+          try {
+            for (const c of escaner.scanCodes(frame)) {
+              const codigo = c.rawValue;
+              if (!codigo || !/^\d{8,14}$/.test(codigo)) continue;
+              const { left, right, top, bottom } = c.boundingBox;
+              const leido = verCodigo(h.lector, codigo, { izquierda: left / width, arriba: top / height, derecha: right / width, abajo: bottom / height }, t);
+              if (leido) scheduleOnRN(alLeerCodigo, codigo, leido.lugar);
+            }
+          } catch (e) {
+            h.sinCodigos = true;
+            scheduleOnRN(alFallarCodigos, String(e));
           }
         }
 
@@ -143,7 +168,7 @@ function ConLector({ marcas, control, referencias, posiciones, ...imagen }: Prop
         frame.dispose();
       }
     },
-    [deAntes, ordenes, version, posiciones, escaner, alCambiar, alLeerCodigo, alMedir, alTropezar],
+    [deAntes, ordenes, version, posiciones, escaner, alCambiar, alLeerCodigo, alMedir, alTropezar, alFallarCodigos],
   );
 
   const cuadros = useFrameOutput({

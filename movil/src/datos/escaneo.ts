@@ -4,6 +4,8 @@ import { scanFromURLAsync } from 'expo-camera';
 import { File } from 'expo-file-system';
 import { extractTextFromImage, isSupported } from 'expo-text-extractor';
 
+import { avisarDelCelular } from './api';
+
 /** Foto reducida a 1024 px de ancho en JPEG (Lens acepta hasta 1.5 MB; queda en ~150-300 KB). */
 export async function reducirFoto(uri: string, ancho = 1024): Promise<string> {
   const imagen = await ImageManipulator.manipulate(uri).resize({ width: ancho }).renderAsync();
@@ -52,13 +54,16 @@ export async function recortar(foto: ImageRef, [arriba, izquierda, abajo, derech
   return jpgYSoltar(await ImageManipulator.manipulate(foto).crop({ originX, originY, width, height }).renderAsync(), 0.85);
 }
 
-/** Líneas de texto de la foto (etiqueta, caja). En la web no hay lectura: regresa vacío. */
-export async function leerEtiqueta(uri: string): Promise<string[]> {
+/** Líneas de texto de la foto (etiqueta, caja); null si el lector del celular falló. En la web no hay lectura: regresa vacío. */
+export async function leerEtiqueta(uri: string): Promise<string[] | null> {
   if (!isSupported) return [];
   try {
-    return (await extractTextFromImage(uri)).map((t) => t.trim()).filter(Boolean);
-  } catch {
-    return [];
+    const lineas = (await extractTextFromImage(uri)).map((t) => t.trim()).filter(Boolean);
+    if (lineas.length) avisarDelCelular('lector-etiquetas', null);
+    return lineas;
+  } catch (e) {
+    avisarDelCelular('lector-etiquetas', e);
+    return null;
   }
 }
 
@@ -74,8 +79,10 @@ export async function prepararParaGuardar(uri: string, png = false): Promise<str
 export async function codigoEnFoto(uri: string): Promise<string | null> {
   try {
     const r = await scanFromURLAsync(uri, ['ean13', 'ean8', 'upc_a', 'upc_e']);
+    if (r.length) avisarDelCelular('lector-codigos', null);
     return r.find((c) => /^\d{8,14}$/.test(c.data))?.data ?? null;
-  } catch {
+  } catch (e) {
+    avisarDelCelular('lector-codigos', e);
     return null;
   }
 }

@@ -634,8 +634,19 @@ export function leerEstado() {
   return llamar<EstadoApi>('/api/estado');
 }
 
-/** Apunta en el servidor si la cámara en vivo abrió (null) o por qué no, y en qué celular: se ve en la pantalla de estado. */
-export function avisarCamara(falla: string | null) {
+type FuenteDelCelular = 'camara-en-vivo' | 'lector-codigos' | 'lector-etiquetas';
+const dicho = new Map<FuenteDelCelular, string | null>();
+
+/**
+ * Apunta en el servidor si algo del celular funcionó (null) o por qué no, y en cuál celular: se ve en la pantalla de estado.
+ * Lo que ya dijo solo lo repite si no llegó.
+ */
+export function avisarDelCelular(fuente: FuenteDelCelular, falla: unknown) {
+  const error = falla instanceof Error ? falla.message : falla === null ? null : String(falla);
+  if (dicho.get(fuente) === error) return;
+  dicho.set(fuente, error);
   const celular = Platform.OS === 'android' ? `${Platform.constants.Brand} ${Platform.constants.Model}, Android ${Platform.constants.Release}` : 'Navegador';
-  return llamar<{ ok: true }>('/api/estado', conJson('POST', { fuente: 'camara-en-vivo', error: falla && `${celular}: ${falla}` }));
+  void llamar('/api/estado', conJson('POST', { fuente, error: error && `${celular}: ${error}` })).then((r) => {
+    if (!r.ok) dicho.delete(fuente);
+  });
 }

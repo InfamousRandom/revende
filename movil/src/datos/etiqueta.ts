@@ -9,7 +9,7 @@ const PRIVADO = /\b(ssid|wpa2?|wep|pin|imei|meid|serial|serie|mac)\b|\bs\/?n\b/i
 const DICE_MODELO = /\b(?:modelo?|m\/n)\b\.?(.*)$/i;
 
 /** ¿Se alcanza a leer una contraseña (por ejemplo, la del WiFi en un router)? */
-export const traeContrasena = (lineas: string[]) => lineas.some((l) => CONTRASENA.test(l));
+export const traeContrasena = (lineas: string[] | null) => lineas?.some((l) => CONTRASENA.test(l)) ?? false;
 
 const pareceModelo = (t: string) => t.length >= 4 && t.length <= 15 && /[A-Za-z]/.test(t) && /\d/.test(t) && !NO_MODELO.test(t);
 const partes = (l: string) => l.split(/[\s,;:()]+/).map((t) => t.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);

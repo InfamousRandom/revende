@@ -257,7 +257,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
       const originales = [entrada.uri, ...(entrada.extra ?? [])].slice(0, 5);
       // La letra de las etiquetas es muy chica: se lee en una copia más grande, que no sale del teléfono.
       const lineas = await Promise.all(originales.map(async (f) => leerEtiqueta(await reducirFoto(f, 2048))));
-      const texto = objeto === 0 ? lineas.flat() : [];
+      const texto = objeto === 0 ? lineas.flatMap((l) => l ?? []) : [];
       const modelos = modelosEnEtiqueta(texto);
       avanzar(2);
       // 2) La IA ve todas las fotos juntas. Una con una contraseña a la vista no se manda a ningún servicio.
@@ -295,6 +295,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
         origen = 'lens';
       }
       if (lineas.some(traeContrasena)) avisos.push('En una foto se alcanza a leer una contraseña, como la del WiFi. Tápala antes de publicarla.');
+      else if (lineas.includes(null)) avisos.push('Tu celular no pudo revisar si en la foto se ve una contraseña, como la del WiFi. Si hay una, tápala antes de tomar otra.');
     }
     avanzar(3);
   }

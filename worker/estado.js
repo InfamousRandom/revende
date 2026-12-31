@@ -23,9 +23,11 @@ const FUENTES = [
   { id: 'tcgdex', nombre: 'TCGdex', uso: 'Cartas Pokémon mientras no hay guía' },
   { id: 'cambio', nombre: 'Tipo de cambio', uso: 'Pasar a pesos las cartas Pokémon' },
   { id: 'camara-en-vivo', nombre: 'Cámara en vivo', uso: 'Reconocer varios aparatos a la vez, en tu celular' },
+  { id: 'lector-codigos', nombre: 'Lector de códigos de barras', uso: 'Leer códigos con la cámara o en una foto, en tu celular' },
+  { id: 'lector-etiquetas', nombre: 'Lector de etiquetas', uso: 'Leer el modelo en la foto de la etiqueta, en tu celular' },
 ];
 /** Lo que no pasa en el servidor: el celular avisa si funcionó o por qué no. */
-const DEL_CELULAR = ['camara-en-vivo'];
+const DEL_CELULAR = ['camara-en-vivo', 'lector-codigos', 'lector-etiquetas'];
 
 /** Búsquedas que quedan en SerpApi (consultar la cuenta no gasta); null si no contestó. */
 export async function leerCuota(env) {

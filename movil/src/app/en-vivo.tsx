@@ -21,7 +21,7 @@ import { ThemedText } from '@/components/themed-text';
 import { Boton } from '@/components/ui';
 import { Colors, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import { cambiarAjuste, useAjustes } from '@/datos/ajustes';
-import { avisarCamara } from '@/datos/api';
+import { avisarDelCelular } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
 import { borrarFoto } from '@/datos/escaneo';
 import { pesos } from '@/datos/formato';
@@ -45,12 +45,14 @@ import { ultimaVenta } from '@/datos/ventas';
 import { usePermisoCamara } from '@/hooks/use-permiso-camara';
 import { useTheme } from '@/hooks/use-theme';
 import type { MandosCamara } from '@/vivo/camara';
+import { marcar, seCerroSola } from '@/vivo/cierre';
 import { SIN_POSICIONES, type Posiciones } from '@/vivo/lector';
 import type { Aviso } from '@/vivo/motor';
-import { crearVigia, leeCuadros } from '@/vivo/vigia';
+import { crearVigia, INTENTOS, leeCuadros } from '@/vivo/vigia';
 
 // Aparte, para que un problema al cargarla no tumbe la app.
-const CamaraViva = lazy(() => import('@/components/camara-viva'));
+const cargarCamara = () => import('@/components/camara-viva');
+const CamaraViva = lazy(cargarCamara);
 
 const C = Colors.dark;
 const BARRA = 56;
@@ -58,16 +60,11 @@ const PANEL = 256;
 /** Fotos que toma sola antes de preguntar si se sigue: que una cámara olvidada no gaste la cuota. */
 const MAX_SOLAS = 15;
 const MAX_VACIAS = 2;
+/** Cuánto se espera para encenderla (ms): al entrar, la otra cámara ya se cerró; si es esta misma, apenas se está cerrando. */
+const AL_ENTRAR = 200;
+const AL_REABRIR = 450;
 
-let avisado: string | null | undefined;
-/** Apunta en el servidor si la cámara abrió o por qué no: se ve en la pantalla de estado. Lo que ya dijo solo lo repite si no llegó. */
-function avisar(falla: string | null) {
-  if (falla === avisado) return;
-  avisado = falla;
-  void avisarCamara(falla).then((r) => {
-    if (!r.ok) avisado = undefined;
-  });
-}
+const avisar = (falla: string | null) => avisarDelCelular('camara-en-vivo', falla);
 
 export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   useEffect(() => avisar(error.message), [error]);
@@ -89,10 +86,12 @@ function useEncendido(permitida: boolean) {
   const [enfocada, setEnfocada] = useState(false);
   const [enFrente, setEnFrente] = useState(AppState.currentState !== 'background');
   const [vigia] = useState(crearVigia);
-  const [vez, setVez] = useState({ intento: 1 }); // con un objeto nuevo se cierra y se vuelve a abrir
+  const [cierre] = useState(seCerroSola);
+  const [vez, setVez] = useState({ intento: cierre ? INTENTOS : 1 }); // con un objeto nuevo se cierra y se vuelve a abrir
   const [encendida, setEncendida] = useState<typeof vez | null>(null);
   const [sinCuadros, setSinCuadros] = useState(false);
   const [falla, setFalla] = useState<string | null>(null);
+  const cerrada = useRef(0);
   const toca = permitida && enfocada && enFrente && falla === null;
 
   useFocusEffect(
@@ -106,11 +105,20 @@ function useEncendido(permitida: boolean) {
     return () => oyente.remove();
   }, []);
   useEffect(() => {
+    if (cierre) avisar(cierre);
+  }, [cierre]);
+  useEffect(() => {
     if (!toca) return;
-    const abrir = setTimeout(() => {
-      vigia.abrir(vez.intento, Date.now());
-      setEncendida(vez);
-    }, 450);
+    const conCuadros = leeCuadros(vez.intento);
+    if (conCuadros) marcar('encender');
+    cargarCamara().catch(() => {}); // que ya esté lista cuando toque encenderla; si falla, se dice al dibujarla
+    const abrir = setTimeout(
+      () => {
+        vigia.abrir(vez.intento, Date.now());
+        setEncendida(vez);
+      },
+      Math.max(AL_ENTRAR, cerrada.current + AL_REABRIR - Date.now()),
+    );
     const vigilar = setInterval(() => {
       const que = vigia.revisar(Date.now());
       if (que === 'seguir') return;
@@ -123,6 +131,8 @@ function useEncendido(permitida: boolean) {
       clearTimeout(abrir);
       clearInterval(vigilar);
       vigia.cerrar();
+      if (conCuadros) marcar(null);
+      cerrada.current = Date.now();
       setEncendida(null);
       setSinCuadros(false);
     };
@@ -137,13 +147,11 @@ function useEncendido(permitida: boolean) {
     sencilla: sinCuadros || !leeCuadros(vez.intento),
     /** Se leyó un cuadro. */
     alLeer: () => {
-      if (vigia.leyo(Date.now())) avisar(null);
+      if (vigia.leyo(Date.now())) {
+        avisar(null);
+        marcar('leer');
+      }
       setSinCuadros(false);
-    },
-    /** Se cayó al dibujarse: ya no hay imagen. */
-    alCaer: (mensaje: string) => {
-      vigia.imagen(false, Date.now());
-      vigia.fallo(mensaje, Date.now());
     },
     falla,
     reintentar: () => {
@@ -176,7 +184,7 @@ export default function EnVivo() {
   const camara = useRef<MandosCamara>(null);
   const posiciones = useSharedValue<Posiciones>(SIN_POSICIONES);
   const [saliendo, setSaliendo] = useState(false);
-  const { enfocada, encendida, vigia, intento, sencilla, alLeer, alCaer, falla, reintentar } = useEncendido(permitida === true && !saliendo);
+  const { enfocada, encendida, vigia, intento, sencilla, alLeer, falla, reintentar } = useEncendido(permitida === true && !saliendo);
   const [lista, setLista] = useState<{ linterna: boolean } | null>(null);
   const [linterna, setLinterna] = useState(false);
   const [aviso, setAviso] = useState<Aviso>('mueve');
@@ -382,7 +390,7 @@ export default function EnVivo() {
         {encendida ? (
           <SiFalla
             onFalla={(m) => {
-              alCaer(m);
+              vigia.cayo(m);
               setLista(null);
               setLinterna(false);
             }}>

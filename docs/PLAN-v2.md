@@ -398,9 +398,9 @@ Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el 
 
 ### Fase 3: cámara en vivo con varios objetos (2026-12-30)
 
-Publicada el 2026-12-30: servidor en producción y app en el APK 6. Probada en la vista previa web con una cámara simulada; **en el celular
-de Pablo no abrió** (ver abajo la corrección del 2026-12-31). Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que las
-actualizaciones nuevas ya no llegan al APK 5.
+Publicada el 2026-12-30: servidor en producción y app en el APK 6. Probada en la vista previa web con una cámara simulada; en el celular
+de Pablo abre desde el 2026-12-31, **pero sin recuadros** (ver abajo). Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así que
+las actualizaciones nuevas ya no llegan al APK 5.
 
 - [x] **Pantalla en vivo** (`/en-vivo`, modo "En vivo" de la cámara): recuadro y nombre de cada aparato, "Vendí $X" arriba a la izquierda
       (última venta de ese modelo) y "Medio $Y" arriba a la derecha con rango y número de anuncios. Al tocar un objeto: detalle, fuentes,
@@ -421,13 +421,24 @@ actualizaciones nuevas ya no llegan al APK 5.
 - [x] Si la cámara no abre o deja de dar imagen, `vivo/vigia.ts` decide: la abre hasta 3 veces, la última sin leer cuadros (sin recuadros ni
       captura automática, pero con el botón de foto), y si no se puede la pantalla dice por qué ("Detalle: …"). El motivo y el modelo del
       celular quedan en la pantalla de estado (`POST /api/estado`, fuente `camara-en-vivo`): es lo primero que hay que ver si falla.
-- [x] **No abría en el celular** (2026-12-31; no necesita APK nuevo, falta que Pablo lo confirme). No era cosa de permisos: al preparar la
+- [x] **No abría en el celular** (2026-12-31; confirmado por Pablo: ya abre). No era cosa de permisos: al preparar la
       cámara se mandaba apagar la linterna, y Android lo rechaza si la cámara todavía no enciende ("Camera is not active"). La app tomaba
       ese error como grave, y cerraba y abría la cámara hasta rendirse. Ahora la linterna se manda hasta que se ve la imagen, y un error ya
       no cierra la cámara si la imagen llega.
   - Se reprodujo con una cámara de Android simulada que corre el código real de la biblioteca: con 0.9 s para encender, antes nunca abría.
   - Pruebas con esa cámara: rápida, lenta (hasta 5 s), ocupada por otra app, sin imagen, sin cuadros, que se congela, que falla al
     prepararse, linterna, foto, salir a otra app o a otro modo y volver.
+- [x] **Abría sin recuadros y tardaba** (2026-12-31; falta que Pablo lo confirme). El lector de códigos de barras, que es de Google (ML Kit),
+      truena al crearse en su celular y tumbaba todo lo que lee la imagen: la app lo intentaba dos veces y a la tercera abría en modo
+      sencillo. Ahora va aparte: si falla, hay recuadros y captura automática, solo sin códigos. Y si algo se cae al dibujarse, se pasa de
+      una vez al siguiente intento.
+  - Causa: Expo 58 reduce el APK y al hacerlo se pierden piezas que ML Kit arma por nombre. Es una falla conocida (expo/expo#52274).
+  - Por lo mismo, en el APK 6 no funcionan el modo Código, los códigos en fotos, la lectura de etiquetas ni quitar el fondo, y **tampoco se
+    revisa si una foto trae una contraseña a la vista**. La app lo dice: la cámara en vivo se detiene una vez antes de mandar la primera
+    foto, y la búsqueda normal lo avisa en el resultado. Los dos lectores salen en la pantalla de estado.
+  - Si leer la imagen llegara a cerrar la app (ahí no hay error que atrapar), queda una marca y la siguiente vez abre sin recuadros y dice
+    por qué en la pantalla de estado (`vivo/cierre.ts`).
+- [ ] **APK 7**, con la misma regla que publicó Expo para que los lectores de Google arranquen.
 - Pruebas: 4 aparatos con la IA real en una foto; 8 con IA simulada (recuadros a 5 px o menos); 360x640 y 375x812; claro y oscuro.
 - [x] Revisión antes del APK: Lote con correcciones, paquete de Android exportado, `npm run build` y `wrangler deploy --dry-run` bien.
       Avisos de seguridad de npm: 30, los mismos que antes de la cámara; en la app solo entra `semver` y no recibe texto de afuera.
@@ -437,7 +448,8 @@ actualizaciones nuevas ya no llegan al APK 5.
 - [ ] Aparte, después de probar el APK: actualizar Expo (quedan 24 paquetes con versión menor atrasada según `expo install --check`).
 - [x] Pablo autorizó publicar el servidor y compilar el APK (2026-12-30).
 - [x] APK 6 compilado (2026-12-30, 160 MB; la compilación tardó 37 minutos).
-- [ ] **(Pablo)** Probar en el celular la cámara en vivo corregida.
+- [ ] **(Pablo)** Probar en el celular que salgan los recuadros. Con el APK 7: el modo Código, una etiqueta, quitar el fondo y que una foto
+      con la contraseña del WiFi no se mande.
 - Límites: el detector de MediaPipe solo conoce 80 clases y casi ninguna es de estos aparatos, y el de ML Kit sigue 5 objetos como máximo
   y no dice qué son; por eso identifica la IA y el celular solo sigue. Si la cámara se mueve mucho o hay poca textura, los recuadros se
   pierden. Un aparato cambiado por otro muy parecido puede no notarse. La primera identificación tarda unos segundos (lo instantáneo es

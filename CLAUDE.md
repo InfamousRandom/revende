@@ -104,6 +104,11 @@ producción hasta que la versión web de 2.0 la reemplace.
   - A la cámara no se le manda nada (linterna, enfoque) hasta que se ve la imagen, y nunca se usa `torchMode`: Android lo rechaza con un error
     mientras enciende. Un error no la cierra si la imagen llega; qué hacer si no abre lo decide `vivo/vigia.ts`, y el motivo se apunta con
     `POST /api/estado` (pantalla de estado), porque en la computadora no se puede probar la cámara de verdad.
+  - Los lectores de Google (ML Kit: códigos, etiquetas y quitar el fondo) no arrancan en el APK 6. Nada debe depender de que funcionen:
+    `leerEtiqueta` regresa null si el lector falló (vacío es que no leyó nada), y la falla se apunta con `avisarDelCelular` (`datos/api.ts`).
+    Sin ese lector tampoco se sabe si una foto trae una contraseña: hay que decirlo, no mandarla como si nada.
+  - Un error nativo puede cerrar la app sin dejar rastro: `vivo/cierre.ts` pone una marca mientras la cámara lee cuadros, y si la app se
+    cerró sola, la siguiente vez abre sin recuadros.
   - En `motor.ts` y `lector.ts` cada función `'worklet'` va escrita después de las que usa; si no, falla solo en el celular.
   - `react-native-vision-camera-resizer` no sirve: pide Android más nuevo que el mínimo de la app.
   - Las correcciones de Pablo se aplican con `conCorreccion` y se guardan con `recordarModelo` (`datos/busqueda.ts`); el resultado sigue aproximado.

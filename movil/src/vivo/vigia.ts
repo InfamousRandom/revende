@@ -3,7 +3,8 @@
  * Un error no la cierra por sí solo: Android avisa de cosas que no impiden ver. Si la imagen llega, el error se olvida.
  */
 
-const INTENTOS = 3;
+/** El último va sin leer cuadros. */
+export const INTENTOS = 3;
 const SIN_IMAGEN = 6000; // ms
 const TRAS_ERROR = 2500;
 const SIN_CUADROS = 6000;
@@ -32,6 +33,8 @@ export function crearVigia() {
   let mensaje = '';
   let tropiezo = '';
   let paso: Paso | null = null;
+  let seVio = false; // aunque sea un momento, en este intento
+  let caida = false;
 
   return {
     abrir(numero: number, t: number) {
@@ -40,6 +43,7 @@ export function crearVigia() {
       seVe = cuadro = error = 0;
       mensaje = tropiezo = '';
       paso = null;
+      seVio = caida = false;
     },
     cerrar() {
       desde = 0;
@@ -50,6 +54,7 @@ export function crearVigia() {
     imagen(hay: boolean, t: number) {
       if (hay) {
         seVe = t;
+        seVio = true;
         error = 0;
         mensaje = '';
         return;
@@ -61,6 +66,7 @@ export function crearVigia() {
     },
     /** Se leyó un cuadro. Dice si es el primero desde que se ve la imagen. */
     leyo(t: number): boolean {
+      if (!desde) return false;
       const primero = !cuadro;
       cuadro = t;
       // Ya lleva un buen rato bien: si vuelve a fallar, se cuenta desde cero.
@@ -75,14 +81,21 @@ export function crearVigia() {
       error ||= t;
       mensaje ||= porQue;
     },
+    /** Se cayó al dibujarse: ya no hay imagen que esperar. */
+    cayo(porQue: string) {
+      caida = true;
+      seVe = 0;
+      mensaje = porQue;
+    },
     revisar(t: number): Toca {
       if (!desde) return 'seguir';
       const otraVez = leeCuadros(intento) ? 'reabrir' : 'rendirse';
-      if (!seVe) return t - desde >= SIN_IMAGEN || (error && t - error >= TRAS_ERROR) ? otraVez : 'seguir';
+      if (!seVe) return caida || t - desde >= SIN_IMAGEN || (error && t - error >= TRAS_ERROR) ? otraVez : 'seguir';
       if (!leeCuadros(intento) || t - Math.max(seVe, cuadro) < SIN_CUADROS) return 'seguir';
       return cuadro ? otraVez : 'sencilla';
     },
-    siguiente: () => intento + 1,
+    /** Si se cayó sin llegar a verse, igual se volvería a caer: se pasa directo al intento que no lee cuadros. */
+    siguiente: () => (caida && !seVio ? INTENTOS : intento + 1),
     porQue(): string {
       if (seVe) return `${cuadro ? 'Dejó de leer la imagen' : 'La imagen se ve, pero no se puede leer'}${tropiezo && `: ${tropiezo}`}`;
       return mensaje || (paso ? SIN_VERSE[paso] : 'La cámara no contestó');

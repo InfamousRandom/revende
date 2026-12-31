@@ -168,7 +168,7 @@ export async function leerCartaDeFoto(uri: string): Promise<CartaLeida> {
   await abrirGuia();
   const base = { fuente: 'guia' as const, cambio: estado.cambio, fecha: estado.fecha };
   // El número es muy chico: para leerlo en el celular se usa la foto más grande.
-  const local = indice ? buscarPorLectura(indice, await leerEtiqueta(await reducirFoto(uri, 1800))) : { cartas: [], segura: false };
+  const local = indice ? buscarPorLectura(indice, (await leerEtiqueta(await reducirFoto(uri, 1800))) ?? []) : { cartas: [], segura: false };
   const deLocal = (error: string | null): CartaLeida => ({
     ...base,
     cartas: local.cartas,
