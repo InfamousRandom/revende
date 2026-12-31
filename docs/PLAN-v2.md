@@ -379,6 +379,19 @@ Publicado el 2026-12-30 junto con las tarjetas y la Fase 3; en la app, desde el 
       capacidad, "Pro", "Plus"), no contesta: un código da el artículo por verificado. Se guarda 6 h, por la licencia de eBay.
 - [x] Pruebas del respaldo: 320 códigos reales de eBay. En los últimos 52 artículos, que no se usaron para ajustarlo, 34 tenían código: dio
       18 nombres (16 completos y 2 incompletos, ya corregidos: un juguete y una cámara sin decir el lente) y no contestó 16. 17 pruebas con las fuentes caídas o rechazando.
+- [x] **Códigos de barras con el nombre equivocado** (corregido el 2026-12-30; solo servidor, no necesita APK nuevo). Existía desde la Fase 2:
+      Elden Ring quedaba como "Standard PlayStation 5" y el precio era el de la consola; además, de 149 códigos que conoce Mercado Libre, en 5
+      dice otro artículo (Archer AX12 por AX21, Tab M10 Plus por M10 HD), y UPCitemdb da "PS5 Digital" por el de disco.
+  - Ahora cada código se pregunta a la vez en Mercado Libre y en eBay (`anunciosDeCodigo`); UPCitemdb, solo si ninguno de los dos alcanza.
+  - Si varios vendedores coinciden, ese es el nombre (`worker/nombre-comun.js`). Si no alcanzan, vale el del catálogo solo cuando concuerda con
+    los anuncios que haya (`worker/nombre-catalogo.js`), con lo que ellos agregan: generación, "Pro", capacidad, piezas del paquete.
+  - Si se contradicen, no se guarda nada: contesta 409 con lo que dice el catálogo y cómo lo venden en eBay, y pide el nombre o una foto.
+  - De los videojuegos se toma el título y la consola que el catálogo dice aparte: "Elden Ring PlayStation 5".
+  - Lo que sale de anuncios se guarda 6 h; sin anuncios, 30 días; si eBay no contestó, 1 h.
+- [x] El precio medio también mejora: "Series X|S" ya cuenta como "Series X" en los controles, los de otra marca (PowerA, Razer) o de gama alta
+      (Elite, Edge) no cuentan como el oficial, un control no es su consola y los AirPods 4 con cancelación de ruido no son los normales.
+- [x] Pruebas: 389 códigos reales ya vistos y 65 de artículos que no se usaron para ajustarlo: 54 con nombre, 5 en duda y 6 que nadie conoce;
+      ninguno con el nombre de otro artículo. De 1,257 parejas con el catálogo cambiado a propósito, 1 quedó mal. Fuentes caídas o rechazando.
 - Límite: de algunos aparatos casi no hay usados en eBay (NETGEAR R7000P: ninguno); ahí saldrá "Sin datos". El precio "Vendí / Medio" encima de la
   cámara es de la Fase 3 y "Precio Marketplace (Muse)", de la 7.
 

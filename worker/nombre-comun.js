@@ -1,7 +1,7 @@
 // Qué artículo es el de un código de barras, según los vendedores de eBay que pusieron ese código. El nombre sale del modelo que
 // traen sus fichas, o de un número de modelo que no se repite ("DCD771C2"), y también lo tienen que decir los títulos. Si no
 // alcanza para estar seguros no se contesta nada, porque el código es lo que da por verificado un artículo.
-import { analizar, COLORES, comparador, esConsola, esGenerico, limpiar, OTRA_VERSION, TIPOS } from './coincide.js';
+import { analizar, COLORES, comparador, esConsola, esGenerico, limpiar, DEL_FABRICANTE, OTRA_VERSION, TIPOS } from './coincide.js';
 
 const VENDEDORES = 2; // con uno solo no se sabe si puso bien el código
 const MAXIMO = 20; // con más no cambia el nombre y sí el tiempo de cálculo
@@ -16,7 +16,7 @@ const DE_VENTA = palabras(`new brand nuevo nueva sealed factory nib bnib nisb bo
   refurbished renewed preowned pre-owned used tested working excellent good great mint condition free ship shipping fast lot rare sale
   unopened unused defective complete assorted only w/box usa us`);
 // Lo que lo describe sin decir cuál es.
-const DESCRIBE = palabras(`smart noise noise-canceling noise-cancelling canceling cancelling cancellation waterproof water-resistant dustproof
+export const DESCRIBE = palabras(`smart noise noise-canceling noise-cancelling canceling cancelling cancellation waterproof water-resistant dustproof
   rugged lightweight compact premium advanced ultra-lightweight handheld external internal solid state hard media streamer uhd fhd hdr
   hdr10 dolby vision atmos 1080p 2160p 720p over ear in-ear over-ear on-ear true over-the-ear multi-touch surface graphing color mirrorless
   dslr action film running sport gps fitness voice inkjet all-in-one multifunction android ios stereo surround sound rechargeable
@@ -25,27 +25,24 @@ const DESCRIBE = palabras(`smart noise noise-canceling noise-cancelling cancelin
   mint violet yellow neon red/blue matte glossy phantom chocolate snow alexa coffee espresso electric
   wireless cordless inalambrico inalambrica inalambricos wired alambrico alambrica cableado bluetooth portable portatil gaming gamer optical
   optico optica laser usb wifi wi-fi dual band dual-band broadband ergonomic ergonomico standard estandar electronico generico desconocido
-  unknown streaming video instant hybrid playstation`);
+  unknown streaming video instant hybrid playstation item financial scientific business hand`);
 // Además de TIPOS: qué es, en inglés.
 const COSAS = palabras(`watch tracker vacuum cleaner fryer drill calculator game card cartridge blender kettle iron saw bank powerbank battery case
-  cover strap lens stand mount remote toy figure doll cable toner wheel ssd doorbell`);
+  cover strap lens stand mount remote toy figure doll cable toner wheel ssd doorbell mixer shaver toothbrush`);
 // Otra versión, aunque la ficha no la diga: "Xbox Elite Series 2 Core", un reloj con señal de celular, una cámara sin lente, el
 // Magic Keyboard con Touch ID, el Echo Dot con reloj.
-const VERSIONES = ['core', 'cellular', 'body', 'touch id', 'numeric keypad', 'clock'];
-const VARIANTES = palabras('pro max ultra lite mini plus slim se fe xl oled air core select solar');
+export const VERSIONES = ['core', 'cellular', 'body', 'touch id', 'numeric keypad', 'clock'];
+export const VARIANTES = palabras('pro max ultra lite mini plus slim se fe xl oled air core select solar');
 const LINEAS = palabras('series gen m12 m18 fuel'); // de muchos aparatos: "Milwaukee M12 FUEL" no dice cuál es
 const DE_ENLACE = palabras('for of the and & de del la el para y edition model version');
 const CON = /^(with|w\/?|con|incl\w*|includes?)$/i;
-// "910-005470", "V-U0040", "GA03131-US", "MN893LL/A", "SNV3S/1000G": son del fabricante; nadie busca así el artículo. En cambio
-// "2567-20" es el modelo de una herramienta Milwaukee.
-const NUMERO_DE_PARTE = /^(?!\d{4}-\d\d$)\d[\d-]{5,}$|^[a-z]-[a-z]{1,2}\d{4}$|^[a-z]{1,3}\d{4,}-(us|ca|eu|uk|na|gl)$|^(?=\w*\d)[a-z0-9]{4,}\/(?=\w*[a-z])\w+$/i;
 const SIN_DATO = /^\s*$|^(does not apply|not supplied|not applicable|n\/?a|various|see (title|description).*|unbranded|generic|games?|other|none|unknown)$/i;
 const PIEZAS = /\b([2-9]|\d\d)[ -]?(?:pack|pk|pcs|pieces|count|cameras?|bulbs?)\b|\b(?:pack|set|lot) of ([2-9]|\d\d)\b/i;
 
 const CONSOLAS = /^video game consoles$/i;
-const JUEGOS = /^video games$/i;
+export const JUEGOS = /^video games$/i;
 // Categorías de eBay de lo que se compra para otro aparato: sin decir qué es, el nombre sería el del aparato.
-const PARA_OTRO =
+export const SE_USA_CON_OTRO =
   /^(?!audio docks)(?=.*\b(?:controllers?|remote controls?|parts?|cases?|covers?|bags?|cables?|chargers?|adapters?|power suppl(y|ies)|accessories|batteries|docks?|mounts?|stands?|straps?|bands?|screen protectors?|manuals?)\b)/i;
 
 // Dos palabras que valen por una van unidas con este espacio, para que no se separen.
@@ -72,7 +69,7 @@ function leer(cruda) {
   if (CON.test(cruda)) return { texto: 'with', con: true, claves: [] };
   const texto = cruda.replace(/^[^A-Za-z0-9\u00aa\u00c0-\u024f]+|[^A-Za-z0-9\u00aa\u00c0-\u024f+]+$/g, '').replaceAll(UNIDO, ' ');
   const baja = texto.toLowerCase();
-  if (!texto || DE_VENTA.has(baja) || NUMERO_DE_PARTE.test(texto)) return null;
+  if (!texto || DE_VENTA.has(baja) || DEL_FABRICANTE.test(texto)) return null;
   const clave = limpiar(texto);
   if (!clave) return null;
   if (DE_ENLACE.has(baja) || DESCRIBE.has(baja) || DESCRIBE.has(clave) || COLORES.has(clave) || /^(\d+[/.,]\d+[a-z]*|in|inch|pulgadas)$/.test(baja)) return { texto, claves: [] };
@@ -91,7 +88,7 @@ function leer(cruda) {
   };
 }
 
-const esMedida = (c) => /^(\d+[gt]b|\d\dmm)$/.test(c); // la capacidad, o el tamaño de un reloj o un lente
+export const esMedida = (c) => /^(\d+[gt]b|\d\dmm)$/.test(c); // la capacidad, o el tamaño de un reloj o un lente
 const enGigas = (c) => parseInt(c, 10) * (c.endsWith('tb') ? 1000 : 1);
 /** De "128GB 8GB RAM", "8gb": de dos capacidades, la mucho menor es la memoria. */
 function memoriaEn(claves) {
@@ -102,7 +99,7 @@ const clavesDe = (lista) => [...new Set(lista.flatMap((p) => p.claves))];
 const conMayuscula = (t) => `${t[0].toUpperCase()}${t.slice(1)}`;
 
 /** Lo que más se repite en la lista, si se repite por lo menos `minimo` veces. */
-function masComun(lista, minimo) {
+export function masComun(lista, minimo) {
   const veces = new Map();
   for (const x of lista) if (x) veces.set(x, (veces.get(x) ?? 0) + 1);
   const [x, cuantas] = [...veces].sort((a, b) => b[1] - a[1])[0] ?? [];
@@ -118,6 +115,9 @@ export function votantesDe(anuncios) {
   const nuevos = uno(anuncios.filter((a) => a.nuevo));
   return nuevos.length > VENDEDORES ? nuevos : uno(anuncios);
 }
+
+/** Lo que dice cuál es: "KitchenAid Hand Mixer" solo da "kitchenaid". */
+export const loQueDistingue = (texto) => clavesDe(preparar(texto).split(/ +/).filter(Boolean).map(leer).filter(Boolean));
 
 /** Lee los títulos de los votantes. `parte(clave)` es qué parte de ellos la dice. */
 export function leerVotantes(votantes) {
@@ -178,17 +178,21 @@ export function tipicos(votantes, { leidos, parte }) {
 
 /**
  * `leido`: de leerVotantes. `fichas`: { marca, modelo, juego, plataforma } de algunos de esos anuncios. Regresa { nombre, marca }
- * ("Amazon Fire TV Stick 4K Select"), o null si no alcanza para estar seguros.
+ * ("Amazon Fire TV Stick 4K Select"), o null si no alcanza para estar seguros. `completo` es el nombre sin recortar.
  */
 export function articuloEnComun(leido, fichas) {
-  const { n, leidos, categoria } = leido;
-  const { nombre, marca } = (JUEGOS.test(categoria) ? nombreDeJuego(leido, fichas) : nombreDeAparato(leido, fichas)) ?? {};
+  const { n, leidos, categoria, parte } = leido;
+  const { nombre, marca, completo } = (JUEGOS.test(categoria) ? nombreDeJuego(leido, fichas) : nombreDeAparato(leido, fichas)) ?? {};
   if (!nombre) return null;
   // Un paquete de 4 no vale lo que uno: o casi todos dicen de cuántas piezas es, o casi nadie.
   const piezas = masComun(leidos.map((l) => l.piezas), n * DE_ACUERDO);
   if (!piezas && leidos.filter((l) => l.piezas).length > n * DUDA) return null;
+  // "Philips Hue (4 piezas)" no dice cuáles focos son: faltan tres palabras que sí ponen casi todos.
+  const sinDecir = piezas && !/\d/.test(nombre) ? [...new Set(leidos.flatMap((l) => [...l.dichas]))].filter((c) => c !== piezas && parte(c) >= DE_ACUERDO && !limpiar(nombre).includes(c)) : [];
+  if (sinDecir.length > 2) return null;
   const empieza = (m) => m && nombre.toLowerCase().startsWith(`${m.toLowerCase()} `);
-  return { nombre: piezas ? `${nombre} (${piezas} piezas)` : nombre, marca: [marca, marca?.split(' ')[0]].find(empieza) ?? null };
+  const conPiezas = (texto) => (piezas ? `${texto} (${piezas} piezas)` : texto);
+  return { nombre: conPiezas(nombre), completo: conPiezas(completo ?? nombre), marca: [marca, marca?.split(' ')[0]].find(empieza) ?? null };
 }
 
 const conDato = (t) => (SIN_DATO.test(t ?? '') ? null : t.trim());
@@ -216,13 +220,14 @@ const sinSignos = (t) => limpiar(t).replace(/\b(iv|vi|vii|viii|ix|xv|xvi)\b/g, (
 
 function nombreDeAparato({ n, titulos, categoria, leidos, leerTexto, parte }, fichas) {
   const loDicen = (claves) => claves.every((c) => parte(c) >= DE_ACUERDO);
-  const paraOtro = PARA_OTRO.test(categoria);
+  const paraOtro = SE_USA_CON_OTRO.test(categoria);
   const cosa = masComun(leidos.map((l) => l.cosa), Math.max(VENDEDORES, n * DE_ACUERDO));
   if (paraOtro && !cosa) return null;
   const marcaFicha = masComun(fichas.map((f) => conDato(f.marca)), 1);
   // La marca de la ficha, si algunos títulos también la dicen ("Texas Instruments"); si no, con la que empiezan casi todos.
-  const dicha = clavesDe(leerTexto(marcaFicha ?? '').flat()).some((c) => parte(c) >= DUDA) || titulos.filter((t) => marcaFicha && t.toLowerCase().includes(marcaFicha.toLowerCase())).length >= n * DUDA;
-  const completa = (dicha ? marcaFicha : (masComun(leidos.map((l) => l.marca), n * DE_ACUERDO) ?? marcaFicha)) ?? '';
+  const dicha = clavesDe(leerTexto(marcaFicha ?? '').flat()).some((c) => !VARIANTES.has(c) && parte(c) >= DUDA) || titulos.filter((t) => marcaFicha && t.toLowerCase().includes(marcaFicha.toLowerCase())).length >= n * DUDA;
+  const segura = fichas.filter((f) => f.marca === marcaFicha).length > 1; // una sola ficha puede traerla mal escrita
+  const completa = (dicha ? marcaFicha : (masComun(leidos.map((l) => l.marca), n * DE_ACUERDO) ?? (segura ? marcaFicha : null))) ?? '';
   const marca = completa.split(' ').filter((p, i) => i === 0 || clavesDe(leerTexto(p).flat()).every((c) => parte(c) >= DUDA)).join(' '); // "Logitech G" → "Logitech"
   const deMarca = clavesDe(leerTexto(marca).flat());
   // La generación no la ponen todos: basta que varios la digan y que casi nadie diga otra.
@@ -232,7 +237,7 @@ function nombreDeAparato({ n, titulos, categoria, leidos, leerTexto, parte }, fi
   // El modelo de la ficha cuenta si los títulos también lo dicen: así se descarta el de otro artículo. Los números de parte no van.
   const [deFicha] = fichas
     .filter((f) => conDato(f.modelo) && (CONSOLAS.test(categoria) || !esConsola(f.modelo)))
-    .map((f) => leerTexto(f.modelo).flat().filter((p) => !/^(model|edition|version|20\d\d|\d+(v|w|hz|mp|ft))$/i.test(p.texto) && !(p.modelo && p.texto.length >= 5 && !loDicen(p.claves))))
+    .map((f) => leerTexto(f.modelo.replace(/\b(play ?station ([1-5])) ps\2\b/i, '$1')).flat().filter((p) => !/^(model|edition|version|20\d\d|\d+(v|w|hz|mp|ft))$/i.test(p.texto) && !(p.modelo && p.texto.length >= 5 && !loDicen(p.claves))))
     .map((lista) => ({ lista, claves: clavesDe(lista).filter((c) => !deMarca.includes(c)) }))
     .filter((m) => m.claves.some((c) => /[a-z]/.test(c)) && loDicen(m.claves.filter((c) => c !== generacion)))
     .sort((a, b) => b.claves.length - a.claves.length || Math.min(...b.claves.map(parte)) - Math.min(...a.claves.map(parte)));
@@ -242,7 +247,12 @@ function nombreDeAparato({ n, titulos, categoria, leidos, leerTexto, parte }, fi
   // Como lo escriben los títulos si ahí dice algo más: la ficha pone "MX Keys Plus" y todos "MX Keys S Plus", "HP DeskJet 2755e".
   const deTitulos = deFicha ? comoLoEscriben(leidos, deFicha.claves, loDicen) : comoLoEscriben(leidos, [...deMarca.slice(0, 1), ...leer(numero).claves], loDicen);
   const propiasDe = (lista) => lista.filter((p) => p.claves.length && !p.claves.every((c) => deMarca.includes(c)));
-  const base = deFicha && propiasDe(deTitulos).every((p) => p.claves.every((c) => deFicha.claves.includes(c))) ? deFicha.lista : deTitulos.length ? propiasDe(deTitulos) : [leer(numero)];
+  const escrito = deFicha && propiasDe(deTitulos).every((p) => p.claves.every((c) => deFicha.claves.includes(c))) ? deFicha.lista : deTitulos.length ? propiasDe(deTitulos) : [leer(numero)];
+  // "Milwaukee M18 FUEL Hammer Drill/Driver 2904-20" se busca como "Milwaukee 2904-20", que es lo que ponen todos.
+  const recorta = !deFicha && escrito.length > 3 && escrito.some((p) => p.texto === numero);
+  const sinSuNumero = escrito.filter((p) => p.texto !== numero);
+  const nadieLoUsa = /media streamers/i.test(categoria) && sinSuNumero.some((p) => p.claves.some((c) => /[a-z]{3}/.test(c) && !deMarca.includes(c))); // "Roku Express 3900RW"
+  const base = nadieLoUsa ? sinSuNumero : recorta ? [leer(numero)] : escrito;
   const textos = base.map((p) => p.texto);
   const claves = clavesDe(base);
   const agregar = (texto) => {
@@ -251,9 +261,11 @@ function nombreDeAparato({ n, titulos, categoria, leidos, leerTexto, parte }, fi
     textos.push(texto);
     claves.push(...suyas);
   };
-  const { cola, cortada } = loQueSigue(leidos, claves.filter((c) => !deMarca.includes(c)));
+  const { cola, cortada } = loQueSigue(leidos, claves.filter((c) => !deMarca.includes(c)), textos);
   for (const p of cola) agregar(p.texto);
-  if (numero && !claves.some((c) => /\d/.test(c) && !esMedida(c) && !LINEAS.has(c))) agregar(numero);
+  // Al "Galaxy Watch FE" no le hace falta su SM-R861.
+  const sobraNumero = nadieLoUsa || (/^sm-/i.test(numero) && claves.some((c) => VARIANTES.has(c)));
+  if (numero && !sobraNumero && !claves.some((c) => /\d/.test(c) && !esMedida(c) && !LINEAS.has(c))) agregar(numero);
   if (generacion) agregar(`${generacion}ª generación`);
   const anio = masComun(titulos.map((t) => /\b20[12]\d\b/.exec(t)?.[0]), Math.max(VENDEDORES, n * DE_ACUERDO)); // "Moto G Power 2024"
   if (anio) textos.push(anio);
@@ -285,12 +297,14 @@ function nombreDeAparato({ n, titulos, categoria, leidos, leerTexto, parte }, fi
   // Cuántos dicen todo eso; a cada uno le puede faltar una palabra, pero no un número.
   const completos = leidos.filter((l) => {
     const faltan = [...new Set([...deMarca.filter((c) => parte(c) >= DE_ACUERDO), ...claves])].filter((c) => !l.dichas.has(c) && !(esMedida(c) && (l.varias || !l.medida)) && !(c === generacion && !l.generacion));
-    return faltan.length <= 1 && !faltan.some((c) => /\d/.test(c));
+    const deLaMarca = faltan.filter((c) => deMarca.includes(c)).length; // "Texas Instruments" vale por una
+    return faltan.length - Math.max(0, deLaMarca - 1) <= 1 && !faltan.some((c) => /\d/.test(c));
   }).length;
   if (completos < Math.max(VENDEDORES, n * DE_ACUERDO)) return null;
   // Un número como "DCD771C2" ya dice cuál es. Sin él, no se sabe cuál es si casi todos ponen un número, una letra o una versión
   // que falta en el nombre ("Galaxy Tab S9" y es la "S9 FE"), o si varios dicen que es otra versión ("Wonderboom", "Wonderboom 2").
-  if (numero && leer(numero).claves.every((c) => claves.includes(c))) return { nombre: nombre.slice(0, 80), marca };
+  const completo = recorta && !nadieLoUsa ? `${marca} ${escrito.map((p) => p.texto).join(' ')}`.slice(0, 80) : undefined;
+  if (numero && leer(numero).claves.every((c) => claves.includes(c))) return { nombre: nombre.slice(0, 80), marca, completo };
   const distintiva = (c) => (VARIANTES.has(c) || /^([a-z]|[a-z]?\d{1,2}|\d{1,2}[a-jl-z])$/.test(c)) && !esConsola(c) && !/^[45]g$/.test(c);
   const falta = dichas.some((c) => distintiva(c) && !claves.includes(c) && !deMarca.includes(c) && leidos.filter((l) => l.suyas.has(c) && l.piezas !== c).length > (n * 2) / 3);
   const comparar = comparador(nombre);
@@ -316,11 +330,13 @@ function comoLoEscriben(leidos, claves, loDicen) {
  * Lo que casi todos ponen pegado después del modelo: "Fire TV Stick 4K" → "Select", "Galaxy Tab S9" → "FE Plus". Si son más de
  * dos palabras ya es descripción ("Single Serve K-Cup Pod…") y solo va lo del principio que sea otra versión.
  */
-function loQueSigue(leidos, claves) {
+function loQueSigue(leidos, claves, textos) {
+  const suyo = (p) => p && !p.claves.length && textos.some((t) => t.toLowerCase() === p.texto.toLowerCase());
   const colas = leidos.map(({ partes }) => {
     for (const lista of partes) {
-      const donde = lista.findLastIndex((p) => p.claves.length && p.claves.every((c) => claves.includes(c)));
+      let donde = lista.findLastIndex((p) => p.claves.length && p.claves.every((c) => claves.includes(c)));
       if (donde < 0 || !claves.every((c) => lista.some((p) => p.claves.includes(c)))) continue;
+      while (suyo(lista[donde + 1])) donde++; // "Galaxy Watch" termina en "Watch", aunque lo que lo distingue sea "Galaxy"
       const fin = lista.findIndex((p, i) => i > donde && (!p.claves.length || p.claves.some(esMedida)));
       return lista.slice(donde + 1, fin < 0 ? undefined : fin);
     }

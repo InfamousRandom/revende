@@ -1,16 +1,17 @@
 // Revende 2.0, Fase V3: catálogo de Mercado Libre (nombre oficial, marca, modelo, año y precios de
-// nuevo cuando hay) y código de barras → nombre (Mercado Libre, UPCitemdb o eBay). Nada de esto gasta SerpApi.
+// nuevo cuando hay) y código de barras → nombre (Mercado Libre y eBay, o UPCitemdb). Nada de esto gasta SerpApi.
 // Mercado Libre: solo el catálogo funciona con token de app; la búsqueda de publicaciones da 403.
 import { anotar, motivo } from './anotar.js';
-import { busquedaCorta, comparador, sinNumeroDeParte, traeNumero } from './coincide.js';
-import { articuloDeCodigo, CACHE_SEGUNDOS as EBAY_SEGUNDOS, consultar } from './ebay.js';
-import { nombreCompleto } from './reconocer.js';
+import { comparador } from './coincide.js';
+import { anunciosDeCodigo, CACHE_SEGUNDOS as EBAY_SEGUNDOS, consultar } from './ebay.js';
+import { conPiezas, esEse, opcionesDe, piezasDelCatalogo, segunVendedores } from './nombre-catalogo.js';
+import { articuloEnComun, tipicos } from './nombre-comun.js';
 import { json, normalizar } from './util.js';
 
 const ML = 'https://api.mercadolibre.com';
 const CACHE_SEGUNDOS = 24 * 60 * 60;
 const CODIGO_SEGUNDOS = 30 * 24 * 60 * 60;
-const VERSION = 'v8';
+const VERSION = 'v9';
 
 // El catálogo mezcla accesorios con el producto; se quitan salvo que se hayan buscado.
 const ACCESORIOS = ['funda', 'fundas', 'cargador', 'soporte', 'cable', 'estuche', 'mica', 'protector', 'skin', 'case', 'adaptador', 'repuesto', 'refaccion', 'calcomania', 'sticker', 'correa', 'lector', 'organizador', 'revista'];
@@ -125,22 +126,20 @@ export async function catalogo(env, url) {
   return json({ ...respuesta, cache: false });
 }
 
-// Con qué buscar precios de lo que dice un catálogo ("Audífonos Inalámbricos Sony WH-1000XM4…" → "Sony WH-1000XM4"): la forma
-// corta con la que sí hay anuncios. eBay es gratis y lo que contesta queda guardado para la pantalla de precios.
-async function busquedaDe(env, nombre, marca, modelo) {
-  const corta = busquedaCorta(nombre, marca);
-  // "R7000P-100NAS" → "R7000P". Un modelo de puros números es el del catálogo, no el que escribe la gente.
-  const clave = /[a-z]/i.test(modelo ?? '') && /\d/.test(modelo) ? modelo.replace(/-\d{2,3}[A-Z]{2,4}$/, '') : null;
-  const conModelo = marca && clave ? nombreCompleto(marca, clave) : null;
-  // Primero la que distingue el modelo: "NETGEAR R7000P" y no "NETGEAR Nighthawk AC2300".
-  const opciones = (corta && traeNumero(corta) ? [corta, sinNumeroDeParte(corta), conModelo] : [conModelo, corta]).filter(Boolean);
+/**
+ * Con qué nombre corto buscar precios de lo que dice un catálogo cuando nadie vende ese código en eBay ("Audífonos Inalámbricos
+ * Sony WH-1000XM4…" → "Audífonos Sony WH-1000XM4"): el primero con el que sí hay usados. Lo que eBay contesta queda guardado
+ * para la pantalla de precios.
+ */
+async function busquedaDe(env, articulo) {
+  const opciones = opcionesDe(articulo).map((q) => conPiezas(q, piezasDelCatalogo(articulo)));
   let contesto = true;
-  for (const q of new Set(opciones)) {
+  for (const q of opciones.slice(0, 2)) {
     const r = await consultar(env, q);
     if (r?.rango) return { busqueda: q, segura: true };
     contesto &&= Boolean(r);
   }
-  return { busqueda: opciones[0] ?? nombre.slice(0, 120), segura: contesto };
+  return { busqueda: opciones[0] ?? articulo.nombre.slice(0, 120), segura: contesto };
 }
 
 /** El producto del catálogo de Mercado Libre con ese código; null si no lo conoce o no contestó. */
@@ -149,9 +148,13 @@ async function deMercadoLibre(env, c) {
   const lista = await ml(env, `/products/search?status=active&site_id=MLM&product_identifier=${c}`);
   const p = lista?.results?.[0];
   const detalle = p && (await ml(env, `/products/${p.id}`));
-  if (!detalle) return null;
-  const { nombre, marca, modelo } = aProducto(detalle);
-  return { nombre, marca, modelo, fuente: 'Mercado Libre' };
+  if (!detalle?.name) return null;
+  const { nombre, marca, modelo, linea } = aProducto(detalle);
+  // En un videojuego el catálogo dice aparte cómo se llama y para qué consola es.
+  const juego = /VIDEO_GAMES$/.test(detalle.domain_id ?? '')
+    ? { juego: atributo(detalle, 'VIDEO_GAME_TITLE'), consola: atributo(detalle, 'CONSOLE_VERSION') ?? atributo(detalle, 'GAME_CONSOLE_VERSIONS') }
+    : {};
+  return { nombre, marca, modelo, linea, fuente: 'Mercado Libre', ...juego };
 }
 
 /** Lo que dice UPCitemdb de ese código, o null si no lo conoce. Lanza el error si no pudo contestar. */
@@ -179,8 +182,11 @@ async function deUpcitemdb(env, c, otraVez = true) {
   }
 }
 
-// GET /api/codigo?c=EAN/UPC → nombre, marca y con qué buscar sus precios. Primero el catálogo de Mercado Libre (productos de
-// México), luego UPCitemdb (gratis, sin registro) y, si no contesta o no lo conoce, lo que dicen quienes lo venden en eBay.
+/**
+ * GET /api/codigo?c=EAN/UPC → nombre, marca y con qué buscar sus precios. Un código da el artículo por verificado y el catálogo de
+ * Mercado Libre a veces trae otro: por eso se compara con lo que dicen quienes venden ese código en eBay. UPCitemdb (gratis, con
+ * pocas consultas) solo se pregunta si los otros dos no alcanzan. Si no coinciden, no se adivina: 409.
+ */
 export async function codigoDeBarras(env, url) {
   const c = (url.searchParams.get('c') || '').replace(/\D/g, '');
   if (c.length < 8 || c.length > 14) return json({ ok: false, error: 'El código debe tener entre 8 y 14 dígitos' }, 400);
@@ -189,25 +195,36 @@ export async function codigoDeBarras(env, url) {
   const guardado = await env.CACHE?.get(clave, 'json');
   if (guardado) return json({ ...guardado, cache: true });
 
-  let articulo = await deMercadoLibre(env, c);
+  const [deMl, vistos] = await Promise.all([deMercadoLibre(env, c), anunciosDeCodigo(env, c)]);
+  const { votantes = [], leido, fichas } = vistos ?? {};
+  const deEbay = leido?.alcanzan ? articuloEnComun(leido, fichas) : null;
+  let catalogo = deMl;
   let falla = null;
-  if (!articulo) articulo = await deUpcitemdb(env, c).catch((e) => ((falla = e), null));
-  if (!articulo) {
-    const visto = await articuloDeCodigo(env, c);
-    if (visto) articulo = { ...visto, modelo: null, fuente: 'eBay' };
-  }
-  if (!articulo && falla) return json({ ok: false, error: `No se pudo buscar el código: ${motivo(falla).toLowerCase()}. Escribe el nombre.` }, 502);
-  if (!articulo) return json({ ok: false, vacio: true, error: 'No encontramos ese código. Escribe el nombre o toma una foto.' }, 404);
+  if (!catalogo && !deEbay) catalogo = await deUpcitemdb(env, c).catch((e) => ((falla = e), null));
+  if (!catalogo && !deEbay && falla) return json({ ok: false, error: `No se pudo buscar el código: ${motivo(falla).toLowerCase()}. Escribe el nombre.` }, 502);
+  if (!catalogo && !deEbay) return json({ ok: false, vacio: true, error: 'No encontramos ese código. Escribe el nombre o toma una foto.' }, 404);
 
-  // El nombre que sale de eBay ya es corto y cada palabra dice qué versión es ("Galaxy Tab S9 FE Plus 128GB"): no se recorta. Solo
-  // "Body" (la cámara sin lente), porque casi nadie lo pone en los usados.
-  const deEbay = articulo.fuente === 'eBay';
-  const { busqueda, segura } = deEbay
-    ? { busqueda: articulo.nombre.replace(/ Body\b/, ''), segura: true }
-    : await busquedaDe(env, articulo.nombre, articulo.marca, articulo.modelo);
-  const respuesta = { ok: true, codigo: c, ...articulo, busqueda };
-  // Si eBay no contestó no se sabe si esa búsqueda sirve: se recuerda poco. Lo que sale de sus anuncios, 6 horas como mucho.
-  const dura = deEbay ? EBAY_SEGUNDOS : CODIGO_SEGUNDOS;
-  await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: segura ? dura : 3600 });
+  const visto = deEbay ?? (votantes.length ? segunVendedores(catalogo, votantes, leido, fichas) : null);
+  if (!visto && votantes.length) {
+    const [dice, dicen] = [catalogo.nombre, tipicos(votantes, leido)[0].titulo].map((t) => (t.length > 70 ? `${t.slice(0, 70).trim()}…` : t));
+    return json({ ok: false, dudoso: true, error: `No es seguro cuál es: el catálogo dice "${dice}" y en eBay lo venden como "${dicen}". Escribe el nombre o toma una foto.` }, 409);
+  }
+
+  const delCatalogo = catalogo && (!visto || esEse(catalogo, visto.nombre)) ? catalogo : null;
+  // El nombre que confirman los anuncios ya es corto y cada palabra dice qué versión es ("Galaxy Tab S9 FE Plus 128GB"). Solo se le
+  // quita "Body" (la cámara sin lente), porque casi nadie lo pone en los usados.
+  const { busqueda, segura } = visto ? { busqueda: visto.nombre.replace(/ Body\b/, ''), segura: true } : await busquedaDe(env, catalogo);
+  const respuesta = {
+    ok: true,
+    codigo: c,
+    nombre: delCatalogo?.nombre ?? visto.completo ?? visto.nombre,
+    marca: visto?.marca ?? delCatalogo?.marca ?? null,
+    modelo: delCatalogo?.modelo ?? null,
+    fuente: [delCatalogo?.fuente, visto && 'eBay'].filter(Boolean).join(' y '),
+    busqueda,
+  };
+  // Lo que sale de los anuncios se guarda 6 horas como mucho. Si eBay no contestó, poco: falta compararlo.
+  const dura = visto ? EBAY_SEGUNDOS : vistos && segura ? CODIGO_SEGUNDOS : 3600;
+  await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: dura });
   return json({ ...respuesta, cache: false });
 }

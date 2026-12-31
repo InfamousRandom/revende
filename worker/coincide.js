@@ -99,7 +99,8 @@ export const sinIncluidos = (titulo) => ` ${limpiar(normalizar(titulo).replace(N
 const CORTE = /\s+[-–—|·:+]\s+|[,;|([\]).]+(?:\s|$)|[([]/;
 const DESCRIBE = palabras(`de del con para por y en the for with and of a to mit fur model modelo edition edicion version`);
 export const COLORES = palabras(`negro negros negra negras black blanco blancos blanca blancas white gris grises gray grey plata plateado silver azul azules
-  blue rojo rojos roja rojas red verde verdes green rosa pink dorado gold grafito graphite morado purple amarillo carbon midnight`);
+  blue rojo rojos roja rojas red verde verdes green rosa pink dorado gold grafito graphite morado purple amarillo carbon midnight
+  morada lila turquesa marron cafe naranja violeta celeste crema rosado rosada dorada plateada titanio obsidiana lavanda menta multicolor`);
 
 /**
  * Los catálogos dan nombres largos ("Consola Nintendo Switch Oled Blanco 64gb 4gb Ram Portátil") y así casi
@@ -120,7 +121,8 @@ export function busquedaCorta(nombre, marca) {
   const dondeMarca = primera ? claves.indexOf(primera) : -1;
   const alFinal = dondeMarca > 0 && claves[dondeMarca - 1] === 'marca';
   const inicio = dondeMarca > 0 && !alFinal ? dondeMarca : 0;
-  const cortas = alFinal ? [todas[dondeMarca]] : todas.slice(0, inicio).filter((_, i) => TIPOS.has(claves[i]));
+  const antes = todas.slice(0, inicio).filter((_, i) => TIPOS.has(claves[i]) && claves[i - 1] !== 'para'); // "Control para celular Backbone"
+  const cortas = alFinal ? [todas[dondeMarca]] : antes;
   const vistas = new Set(primera ? [primera] : []);
   if (inicio === dondeMarca) cortas.push(todas[inicio]);
   let marcaVista = Boolean(primera);
@@ -138,12 +140,13 @@ export function busquedaCorta(nombre, marca) {
       // La capacidad y el 4K sí cambian el precio.
       const que = /(gb|tb|\dk)$/.exec(junta)?.[1].slice(-1);
       if (que && !vistas.has(`unidad ${que}`)) vistas.add(`unidad ${que}`), cortas.push(todas[i]);
+      if (!que && [...vistas].some((v) => /\d/.test(v))) break; // "Ryzen 5 5600X 3.7ghz 6 Core"
       continue;
     }
-    const deTipo = TIPOS.has(p) || CLASE.test(junta);
+    const deTipo = (TIPOS.has(p) && !(p === 'tv' && ['fire', 'apple', 'google'].includes(claves[i - 1]))) || CLASE.test(junta);
     // Ya se dijo el modelo y qué es: lo demás lo describe ("Xbox Wireless Controller | Carbon"), menos su número ("Mi Band 8").
     const numero = /\d/.test(p) && ![...vistas].some((v) => /\d/.test(v));
-    if (!deTipo && ((conTipo && !numero) || propias >= 4)) break;
+    if (!deTipo && ((conTipo && !numero) || (propias >= 4 && !VARIANTES.includes(p) && p !== 'core'))) break;
     vistas.add(p);
     cortas.push(todas[i]);
     if (deTipo) conTipo ||= propias > 0;
@@ -152,29 +155,42 @@ export function busquedaCorta(nombre, marca) {
   }
   // La generación suele venir al final: "… Speaker (2nd Gen)".
   const generacion = / (\d{1,2}) gen /.exec(` ${limpiar(nombre)} `)?.[1];
-  if (generacion && !limpiar(cortas.join(' ')).split(' ').includes(generacion)) cortas.push(`${generacion}ª generación`);
-  const corta = cortas.join(' ').slice(0, 80);
+  const conGeneracion = generacion && !limpiar(cortas.join(' ')).split(' ').includes(generacion);
+  const sueltas = /^(gen\w*|\d{1,2}(st|nd|rd|th|da|ra|ta|va|era)\.?)$/i; // "Tab M10 Plus 2nd Gen" → "Tab M10 Plus 2ª generación"
+  const corta = (conGeneracion ? [...cortas.filter((p) => !sueltas.test(p)), `${generacion}ª generación`] : cortas).join(' ').slice(0, 80);
   return !propias || cortas.length < 2 || esGenerico(corta) ? null : corta;
 }
 
-/** Sin el número de parte si ya dice cuál es: "Samsung SSD T7 MU-PC1T0" → "Samsung SSD T7"; "Logitech G502 Hero" se queda igual. */
+// "910-005470", "V-U0040", "GA03131-US", "TLL-00020", "MN893LL/A", "SNV3S/1000G": son del fabricante; nadie busca así el artículo. En
+// cambio "2567-20" es el modelo de una herramienta Milwaukee.
+export const DEL_FABRICANTE =
+  /^(?!\d{4}-\d\d$)\d[\d-]{5,}$|^[a-z]-[a-z]{1,2}\d{4}$|^[a-z]{3}-\d{5}$|^[a-z]{1,3}\d{4,}-(us|ca|eu|uk|na|gl)$|^(?=\w*\d)[a-z0-9]{4,}\/(?=\w*[a-z])\w+$/i;
+/** El número que por sí solo dice qué modelo es: "KSM150PS", "2767-20". Los más largos, o "C2H4R9" en un Echo, son del fabricante. */
+export const numeroDe = (nombre) =>
+  analizar(String(nombre ?? '').split(' ').filter((p) => !DEL_FABRICANTE.test(p)).join(' ')).modelos.find((m) => m.length <= 9 && m.replace(/\D/g, '').length >= (/[a-z]/.test(m) ? 3 : 5) && !/^([a-z]\d){3}$|^a\d{4}$/.test(m)) ?? null;
+
+/**
+ * Sin los números de parte: "Samsung T7 MU-PC1T0" → "Samsung T7", "Roku Express 4K+ 3941R" → "Roku Express 4K+". El que sí dice
+ * qué modelo es se queda ("Logitech G502 Hero", "Seiko 5 Sports SRPD51K1").
+ */
 export function sinNumeroDeParte(corta) {
   let antes = 0;
-  return corta
-    .split(' ')
-    .filter((p) => {
-      const clave = limpiar(p);
-      const deParte = antes >= 3 && /[a-z]/.test(clave) && analizar(p).modelos.some((m) => m.length >= 5);
-      if (!TIPOS.has(clave) && !RELLENO.has(clave)) antes++;
-      return !deParte;
-    })
-    .join(' ');
+  let distinto = false;
+  const p = corta.split(' ').filter((palabra) => {
+    const clave = limpiar(palabra);
+    const largo = Math.max(0, ...analizar(palabra).modelos.map((m) => m.length));
+    const deParte = DEL_FABRICANTE.test(palabra) || largo > 10 || (largo >= 5 && /[a-z]/.test(clave) && (distinto || (antes >= 3 && !numeroDe(palabra))));
+    if (!TIPOS.has(clave) && !RELLENO.has(clave)) antes++;
+    distinto ||= /^[a-z]+-?\d+$|^\dk\+?$/.test(clave);
+    return !deParte;
+  });
+  return analizar(p.join(' ')).orden.length < 2 ? corta : p.join(' ');
 }
 
 /** ¿El nombre trae un número que distingue el modelo ("Flip 6", "R7000")? "Netgear Nighthawk AC2300" no. */
 export const traeNumero = (nombre) => {
   const { modelos, propias } = analizar(nombre);
-  return modelos.length > 0 || propias.some((p) => /\d/.test(p));
+  return modelos.some((m) => !CON_NUMERO.test(m)) || propias.some((p) => /\d/.test(p));
 };
 
 // Lo buscado es una consola si solo dice eso: ni "Control Xbox One" ni "Mario Kart Nintendo Switch".
@@ -209,16 +225,77 @@ const SE_CUENTA =
   'controles|controllers?|mandos?|joy|juegos?|games?|accesorios|unidades|piezas|pzas?|pcs|pack|pares|pairs?|x|in|en|de|of|way|vias|puertos?|ports?|botones|buttons?|velocidades|speeds?|cables?|baterias?|batteries|bocinas|speakers|altavoces|antenas|antennas|usb|canales|channels?|anos|years?|meses|months?|dias|days?|veces|times';
 const LETRAS = 'nano|x|s|se|sl|fe|xl|air';
 // Del 10 en adelante solo con "Series" o "generación": "Switch 1.1" queda como 11 y es la misma.
-const OTRO = `(?:[2-9]|series? (?:[2-9]|1\\d))(?![a-z0-9])(?! (?:${SE_CUENTA})\\b)|(?!x \\d+(?![a-z0-9]))(?:${LETRAS})(?![a-z0-9])`;
+const OTRO = `(?:[2-9](?:anc)?|series? (?:[2-9]|1\\d))(?![a-z0-9])(?![ -](?:${SE_CUENTA})\\b)|(?!x \\d+(?![a-z0-9]))(?:${LETRAS})(?![a-z0-9])`;
 
 export const OTRA_VERSION = 'Es otra versión';
+export const OTRO_MODELO = 'Es otro modelo';
+const LOTE_O_PAQUETE = 'Parece lote o paquete';
+const SIN_MODELO = 'Falta el modelo';
+const JUEGO = 'Parece un juego, no la consola';
+
+/** ¿Ese motivo dice que es otro artículo? Un lote o un accesorio no lo dicen. */
+export const noEsElArticulo = (motivo) => [OTRO_MODELO, OTRA_VERSION, SIN_MODELO, JUEGO].includes(motivo) || (motivo ?? '').startsWith(NO_SON);
+const NO_SON = 'No dice que sean';
+
+const ROMANOS = { iv: 4, vi: 6, vii: 7, viii: 8, ix: 9, xv: 15, xvi: 16 };
+// "Final Fantasy XVI" es "Final Fantasy 16"; "20V MAX" es la batería de DeWalt y no otra versión; la 1ª generación casi nunca se dice.
+const igualar = (t) =>
+  limpiar(String(t ?? '').replace(/['’´`](?=s\b)/gi, '')) // "Luigi's" y "Luigis"
+    .replace(/(?<![a-z0-9])(?:iv|vi{1,3}|ix|xvi?)(?![a-z0-9])/g, (r) => ROMANOS[r])
+    .replace(/\bparte? (?:i\b|(?=\d))/g, (p) => (p.endsWith('i') ? 'part 1' : 'part ')) // "The Last of Us Parte I"
+    .replace(/\bversion (?=\d)/g, 'v') // "Keychron K2 Version 2" y "K2 V2"
+    .replace(/\bcolour\b/g, 'color')
+    .replace(/\b(now|buds|revolve|express|stick|premiere|4k)\+(?![a-z0-9])/g, '$1 plus') // "Galaxy Buds+"; "Alexa+" no es una versión
+    .replace(/\bhdr10 plus\b/g, 'hdr10')
+    // Los AirPods 4 con cancelación de ruido son otros y valen más.
+    .replace(/\bairpods 4\b(?=.*(?<!\b(?:no|non|sin|without) (?:activ[ea] )?)(?:\banc\b|noise cancel|cancelacion))/g, 'airpods 4anc')
+    .replace(/(?<=\bairpods 4anc\b.*)\banc\b/g, ' ')
+    .replace(/\bmicro ?sd(?:hc|xc)?\b/g, 'micro sd')
+    .replace(/\b\d+v max\b|\b1 gen\b/g, ' ');
+// Los que traen número. En "Elden Ring PlayStation 5" dicen para qué consola es, no qué juego.
+const CON_NUMERO = /^(ps[1345]|psdos2|n64)$/;
+const paraJuego = (t) =>
+  t
+    .replace(/\bnintendo (?=(?:switch|wii|[23]ds)(?! sports)(?![a-z0-9]))|\bsony (?=dual(?:sense|shock)|playstation|ps[1345]|psdos2)|\bmicrosoft (?=xbox)/g, '')
+    .replace(/\bseries x s\b/g, 'series x');
+
+// El control de otra marca o el de gama alta no es el mismo, y la consola no es su control.
+const CONTROL = /(?<![a-z0-9])(?:control|controles|controlador|controller|mando|dual ?sense|dual ?shock|joy ?con)(?![a-z0-9])/;
+// "Control Xbox One" no es la consola; "Controlador DJ Pioneer DDJ-400" sí es el aparato, lo diga o no el anuncio.
+const TIENE_CONTROL = /xbox|playstation|(?<![a-z0-9])(?:ps[1-5]|psdos2|switch|wii|n64|gamecube|tv|roku|chromecast|fire)(?![a-z0-9])/;
+const SE_LLAMA_CONTROL = /control|mando|remot|gamepad|joystick|joy ?con|palanca|dual ?(?:sense|shock)/;
+const OTRO_CONTROL =
+  /(?<![a-z0-9])(?:elite|edge|adaptive|adaptativo|power ?a|pdp|victrix|razer|8bitdo|nacon|hori|gamesir|easysmx|turtle beach|thrustmaster|hyperkin|scuf|rematch)(?![a-z0-9])/;
+
+/** "Apple AirTag (4 piezas)" → 4: un paquete no vale lo que uno. */
+export const piezasDe = (nombre) => /\((\d{1,2}) piezas\)/.exec(nombre)?.[1] ?? null;
 
 /** Regresa una función: título → por qué no cuenta (o null si es el modelo buscado). */
 export function comparador(consulta) {
-  if (esGenerico(consulta)) return () => 'Falta el modelo';
-  const { modelos, propias } = analizar(consulta);
-  const buscado = limpiar(consulta);
+  const piezas = piezasDe(consulta);
+  if (piezas) {
+    const comparar = comparador(consulta.replace(/\(\d+ piezas\)/, ' '));
+    const lasTrae = frontera(`(?:${piezas}[ -]?(?:pack|pk|pcs|pzas?|piezas?|pieces?|count|ct|unidades|x|cameras?|camaras?)|(?:pack|paquete|set|juego|lote|lot|kit) (?:of |de |con )?${piezas})`);
+    return (titulo) => {
+      const t = limpiar(titulo);
+      if (!lasTrae.test(t)) return `${NO_SON} ${piezas}`;
+      const aviso = comparar(t.replace(lasTrae, ' '));
+      return aviso === LOTE_O_PAQUETE ? null : aviso;
+    };
+  }
+  if (esGenerico(consulta)) return () => SIN_MODELO;
   const consola = esConsola(consulta);
+  const leer = consola ? igualar : (t) => paraJuego(igualar(t));
+  const buscado = leer(consulta);
+  const analizada = analizar(leer(String(consulta ?? '').replace(DICE_COLOR, ' ')));
+  const { propias } = analizada;
+  const esControl = CONTROL.test(buscado);
+  const debeDecirlo = esControl && TIENE_CONTROL.test(buscado);
+  const sinOtroControl = esControl && !OTRO_CONTROL.test(buscado);
+  // Si el único número es el de la consola, el juego se compara por su nombre y la consola aparte.
+  const esDeConsola = !consola && propias.length > 0 && analizada.modelos.every((m) => CON_NUMERO.test(m));
+  const paraConsola = esDeConsola ? analizada.modelos.map(patronDe) : [];
+  const modelos = esDeConsola ? [] : analizada.modelos;
   const pedidas = capacidades(buscado);
   const patrones = modelos.map(patronDe);
   // El número va pegado a su palabra: "Charge 5" no es "Charge 3 … x 5"; también vale "AirPods Pro … (2nd Gen)".
@@ -240,6 +317,7 @@ export function comparador(consulta) {
     : null;
 
   const esDelModelo = (t) => {
+    if (!paraConsola.every((p) => p.test(t))) return false;
     if (patrones.length) {
       const cual = patrones.findIndex((p) => p.test(t));
       if (cual < 0) return false;
@@ -253,17 +331,17 @@ export function comparador(consulta) {
   };
 
   return (titulo) => {
-    const t = limpiar(titulo);
-    if (!esDelModelo(t)) return 'Es otro modelo';
+    const t = leer(titulo);
+    if (!esDelModelo(t) || (debeDecirlo && !SE_LLAMA_CONTROL.test(t)) || (sinOtroControl && OTRO_CONTROL.test(t))) return OTRO_MODELO;
     if (otraVersion?.test(t) || otroNumero?.test(t) || otraCapacidad(pedidas, capacidades(t))) return OTRA_VERSION;
-    if (consola && esJuego(t)) return 'Parece un juego, no la consola';
+    if (consola && esJuego(t)) return JUEGO;
     const limpio = sinIncluidos(titulo).trim();
     if (REFACCION.test(limpio) && !REFACCION.test(buscado)) return 'Parece accesorio o refacción';
     // "Bola para Logitech M570": es algo para ese aparato, no el aparato.
     const para = /^(.*?)\b(para|for|fits|compatible (con|with)|fur|pour)\b(.*)$/.exec(limpio);
     const mismoTipo = para && para[1].split(' ').some((p) => TIPOS.has(p) && buscado.split(' ').includes(p)); // se busca "Control Xbox One"
     if (para && !mismoTipo && !esDelModelo(para[1]) && esDelModelo(para[4])) return 'Parece accesorio o refacción';
-    if (LOTE.test(t) && !LOTE.test(buscado)) return 'Parece lote o paquete';
+    if (LOTE.test(t) && !LOTE.test(buscado)) return LOTE_O_PAQUETE;
     return null;
   };
 }

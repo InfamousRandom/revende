@@ -3,11 +3,11 @@
 // en dólares) y traduce los títulos. Son precios que piden, no ventas cerradas. No gasta SerpApi.
 // La licencia de eBay pide que lo que se muestra no tenga más de 6 horas y que, si es más viejo, se diga
 // cuánto: los anuncios se guardan 6 horas y el precio medio aparte, con su fecha.
-// También dice qué artículo es el de un código de barras cuando nadie más lo conoce (articuloDeCodigo).
+// También da los anuncios de un código de barras, para saber qué artículo es (anunciosDeCodigo).
 import { DIAS_MAXIMO, leerAjustes } from './ajustes.js';
 import { anotar } from './anotar.js';
 import { comparador, esConsola, modelosEn, OTRA_VERSION, sinIncluidos, versionesDe } from './coincide.js';
-import { articuloEnComun, leerVotantes, tipicos, votantesDe } from './nombre-comun.js';
+import { leerVotantes, tipicos, votantesDe } from './nombre-comun.js';
 import { json, normalizar } from './util.js';
 
 const API = 'https://api.ebay.com';
@@ -94,19 +94,20 @@ async function pedir(env, ruta, idioma, donde) {
 export const upcDe = (codigo) => /^0?(\d{12})$/.exec(String(codigo ?? '').replace(/\D/g, ''))?.[1] ?? null;
 
 /**
- * Qué artículo es el de un código de barras, según quienes lo venden: { nombre, marca }, o null si eBay no contestó o no
- * alcanza para estar seguros. Con un comprador en Estados Unidos salen muchos más anuncios del mismo código.
+ * Los anuncios que traen ese código de barras, para saber qué artículo es: { votantes, leido, fichas }, sin votantes si nadie lo
+ * vende; null si eBay no contestó. Con un comprador en Estados Unidos salen muchos más anuncios del mismo código.
  */
-export async function articuloDeCodigo(env, codigo) {
+export async function anunciosDeCodigo(env, codigo) {
   if (!LLAVES(env)) return null;
   const buscar = (params) => buscarEnEbay(env, { ...params, limit: '50', filter: 'buyingOptions:{FIXED_PRICE|AUCTION}' }, 'en-US', ESTADOS_UNIDOS);
   const upc = upcDe(codigo);
   let d = upc ? await buscar({ gtin: upc }) : null;
   // Los que no son UPC solo se encuentran si el vendedor escribió el código en el anuncio.
   if (!upc || d?.total === 0) d = await buscar({ q: codigo });
+  if (!d) return null;
 
   const votantes = votantesDe(
-    (d?.itemSummaries ?? []).map((i) => ({
+    (d.itemSummaries ?? []).map((i) => ({
       id: i.itemId,
       titulo: i.title ?? '',
       vendedor: i.seller?.username,
@@ -115,15 +116,17 @@ export async function articuloDeCodigo(env, codigo) {
     })),
   );
   const leido = leerVotantes(votantes);
-  if (!leido.alcanzan) return null;
-  const fichas = await Promise.all(tipicos(votantes, leido).map((a) => pedir(env, `item/${encodeURIComponent(a.id)}`, 'en-US', ESTADOS_UNIDOS)));
-  return articuloEnComun(
+  const fichas = leido.alcanzan
+    ? await Promise.all(tipicos(votantes, leido).map((a) => pedir(env, `item/${encodeURIComponent(a.id)}`, 'en-US', ESTADOS_UNIDOS)))
+    : [];
+  return {
+    votantes,
     leido,
-    fichas.filter(Boolean).map((f) => {
+    fichas: fichas.filter(Boolean).map((f) => {
       const dato = (nombre) => f.localizedAspects?.find((a) => a.name === nombre)?.value ?? null;
       return { marca: f.brand ?? null, modelo: dato('Model'), juego: dato('Game Name'), plataforma: dato('Platform') };
     }),
-  );
+  };
 }
 
 // GET /api/ebay?q=nombre o modelo&c=código de barras (opcional)

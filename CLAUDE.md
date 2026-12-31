@@ -70,9 +70,10 @@ producción hasta que la versión web de 2.0 la reemplace.
 - Precio medio, ajustes y estado (Revende 3, Fase 2), solo con el código del dispositivo: `/api/ajustes` (`worker/ajustes.js`, tabla `ajustes`:
   porcentajes por estado y `dias_cache`) y `/api/estado` (`worker/estado.js`, tabla `estado_fuentes`). Toda fuente externa nueva debe
   apuntar si contestó o falló con `anotar(env, 'fuente', error?)` (`worker/anotar.js`) y estar en la lista `FUENTES` de `estado.js`.
-  `/api/codigo` da `busqueda`, el nombre corto con el que se buscan precios y se guarda el artículo. Pregunta a Mercado Libre, luego a
-  UPCitemdb y al final a eBay (`articuloDeCodigo`): ahí el nombre sale de lo que coinciden varios vendedores (`worker/nombre-comun.js`) y,
-  ante la duda, no contesta, porque un código da el artículo por verificado. No aflojar esa regla para que conteste más.
+  `/api/codigo` da `busqueda`, el nombre corto con el que se buscan precios y se guarda el artículo. Pregunta a la vez a Mercado
+  Libre y a eBay (`anunciosDeCodigo`), y a UPCitemdb solo si no alcanzan. Manda lo que coinciden varios vendedores (`worker/nombre-comun.js`);
+  si no, el catálogo, pero solo si concuerda con los anuncios (`worker/nombre-catalogo.js`), porque a veces trae otro artículo. Ante la duda
+  no contesta (409 con lo que dice cada uno), porque un código da el artículo por verificado. No aflojar esa regla para que conteste más.
   Los anuncios de eBay se guardan máximo 6 h y se muestran con su antigüedad, sin mezclarlos con otras fuentes (lo pide su licencia).
 - Tarjetas deportivas: `/api/deportivas` (`worker/deportivas.js`): POST identifica con la IA de `reconocer.js` y GET da lo que piden en
   eBay, siempre con el código del dispositivo. En eBay, con envío a México, una consulta en inglés casi no da resultados porque la
