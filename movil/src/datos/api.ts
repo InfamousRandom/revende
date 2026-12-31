@@ -2,12 +2,12 @@
  * Llamadas al Worker de Revende. Toda llamada lleva el código del dispositivo en un encabezado;
  * ninguna llave de servicios externos vive en la app.
  */
-import { File } from 'expo-file-system';
+import { File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
 
 import { leerCodigo } from './dispositivo';
 import type { GuiaCruda } from './pokemon';
-import type { Foto, OperacionApi, Producto, VerificadoPor } from './tipos';
+import type { Estado, Foto, OperacionApi, Producto, VerificadoPor } from './tipos';
 
 /** Se puede cambiar con EXPO_PUBLIC_API_URL (por ejemplo http://127.0.0.1:8787 para probar en local). */
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'https://revende.molinapablo990.workers.dev';
@@ -69,8 +69,9 @@ export function probarCodigo(codigo: string) {
 
 // ---------- Historial ----------
 
-export function listarOperaciones() {
-  return llamar<{ operaciones: OperacionApi[] }>('/api/operaciones');
+/** Lo que cambió desde la última vez (`desde` es el cursor que dio el servidor); vacío = todo. `ids`, solo en la última página. */
+export function sincronizarInventario(desde: string) {
+  return llamar<{ articulos: OperacionApi[]; cursor: string; sigue: boolean; ids?: number[] }>(`/api/inventario?desde=${encodeURIComponent(desde)}`);
 }
 
 export function leerOperacion(id: number) {
@@ -84,8 +85,11 @@ export type CambiosOperacion = Partial<{
   precio_compra: number | null;
   fecha_compra: string | null;
   lugar_compra: string | null;
+  envio_mxn: number;
+  otros_gastos_mxn: number;
   precio_publicado: number | null;
   fecha_publicado: string | null;
+  fecha_apartado: string | null;
   precio_venta: number | null;
   fecha_venta: string | null;
   canal: string | null;
@@ -97,11 +101,21 @@ export type CambiosOperacion = Partial<{
   trae_caja: boolean | null;
 }>;
 
-export function crearOperacion(datos: CambiosOperacion & { producto_id: number }) {
+/** Con la misma `clave_unica` se guarda una sola vez, aunque el envío se repita. */
+export function crearOperacion(datos: CambiosOperacion & { producto_id: number; clave_unica: string }) {
   return llamar<{ operacion: OperacionApi }>('/api/operaciones', conJson('POST', datos));
 }
 
-export function actualizarOperacion(id: number, cambios: CambiosOperacion) {
+export type DatosProducto = {
+  nombre: string;
+  marca?: string | null;
+  modelo?: string | null;
+  categoria?: string | null;
+  codigo_barras?: string | null;
+};
+
+/** `producto`: con el mismo nombre corrige ese producto en todos tus artículos; con otro, solo cambia este artículo. */
+export function actualizarOperacion(id: number, cambios: CambiosOperacion & { producto?: DatosProducto }) {
   return llamar<{ operacion: OperacionApi }>(`/api/operaciones/${id}`, conJson('PATCH', cambios));
 }
 
@@ -109,12 +123,71 @@ export function borrarOperacion(id: number) {
   return llamar<{ borrada: number }>(`/api/operaciones/${id}`, { method: 'DELETE' });
 }
 
-export function buscarProductos(q: string) {
-  return llamar<{ productos: Producto[] }>(`/api/productos?q=${encodeURIComponent(q)}`);
+/** Si ya hay uno con ese nombre o ese código de barras, regresa ese. */
+export function crearProducto(datos: DatosProducto) {
+  return llamar<{ producto: Producto }>('/api/productos', conJson('POST', datos));
 }
 
-export function crearProducto(datos: { nombre: string; marca?: string | null; categoria?: string | null }) {
-  return llamar<{ producto: Producto }>('/api/productos', conJson('POST', datos));
+/** Qué cambió de un artículo, cuándo y quién lo cambió: { precio_publicado: [900, 850] } es antes y después. */
+export type CambioArticulo = { id: number; fecha: string; origen: 'yo' | 'muse'; datos: Record<string, [string | number | null, string | number | null]> };
+
+export function leerCambios(id: number) {
+  return llamar<{ cambios: CambioArticulo[] }>(`/api/inventario/${id}/cambios`);
+}
+
+// ---------- Importar una lista de ventas ----------
+
+export type RenglonLista = {
+  linea: number;
+  /** Qué pasa con él; 'decidir' = lo resuelve Pablo. */
+  que: 'nueva' | 'vende' | 'cambia' | 'repetida' | 'omitida' | 'sin-vender' | 'error' | 'falta-precio' | 'decidir';
+  tipo?: 'venta' | 'compra';
+  /** Como venía escrito, y como se va a guardar. */
+  titulo: string;
+  nombre?: string;
+  precio?: number;
+  fecha?: string;
+  /** Con 'falta-precio': en cuánto estaba publicado. El real lo confirma Pablo. */
+  publicado?: number | null;
+  error?: string;
+  aviso?: string;
+  motivo?: 'parecida' | 'repetida-en-lista' | 'sin-vender' | 'otro-nombre' | 'descartado' | 'otros-datos';
+  /** El otro renglón igual. */
+  repetido?: number;
+  /** Lo guardado con lo que choca. */
+  articulos?: {
+    id: number;
+    nombre: string;
+    situacion: Estado;
+    precio_compra: number | null;
+    fecha_compra: string | null;
+    precio_venta: number | null;
+    fecha_venta: string | null;
+  }[];
+};
+export type ListaApi = {
+  guardada: boolean;
+  /** Cómo se leyeron las fechas con números; null si no había. */
+  orden: 'día/mes' | 'mes/día' | null;
+  /** La columna que solo dice «Precio»: no se sabe si es el real o el publicado. */
+  precioDudoso: string | null;
+  columnas: { dato: string; columna: string }[];
+  ignoradas: string[];
+  renglones: RenglonLista[];
+};
+/** Lo que contestó Pablo sobre la lista. */
+export type Respuestas = {
+  /** Por renglón: guardarlo aparte, no guardarlo, o el artículo que es. */
+  decisiones: Record<number, 'nueva' | 'omitir' | number>;
+  /** Por renglón: en cuánto se vendió, si la lista no lo decía. */
+  precios: Record<number, number>;
+  /** Qué es la columna que solo dice «Precio». */
+  precioEs?: 'venta' | 'publicado';
+};
+
+/** Sin `guarda` solo dice qué pasaría con cada renglón. */
+export function importarLista(texto: string, respuestas: Respuestas, guarda: boolean) {
+  return llamar<ListaApi>('/api/inventario/importar', conJson('POST', { texto, ...respuestas, guarda }));
 }
 
 // ---------- Fotos ----------
@@ -142,6 +215,19 @@ export function hacerPortada(fotoId: number) {
 
 export function borrarFoto(fotoId: number) {
   return llamar<{ fotos: Foto[] }>(`/api/fotos/${fotoId}`, { method: 'DELETE' });
+}
+
+/** Copia temporal en el celular de algo que está en el servidor (una foto, el respaldo), para compartirla. */
+export async function descargar(ruta: string, nombre: string): Promise<string> {
+  const clave = await leerCodigo();
+  const headers: Record<string, string> = clave ? { [ENCABEZADO_DISPOSITIVO]: clave } : {};
+  if (Platform.OS === 'web') {
+    const r = await fetch(`${API_URL}${ruta}`, { headers });
+    if (!r.ok) throw new Error('No se pudo descargar.');
+    return URL.createObjectURL(await r.blob());
+  }
+  const archivo = await File.downloadFileAsync(`${API_URL}${ruta}`, new File(Paths.cache, nombre), { headers, idempotent: true });
+  return archivo.uri;
 }
 
 /** Fuente para expo-image: la foto requiere el código del dispositivo en el encabezado. */
@@ -315,9 +401,17 @@ export function crearCaptura(datos: { producto_id: number; precio: number; fuent
   return llamar<{ captura: CapturaApi }>('/api/capturas', conJson('POST', datos));
 }
 
-export type ValorArticuloApi = { id: number; precio: number | null; fuente: 'publicado' | 'google' | null; fecha: string | null };
+export type MedioApi = { precio: number; min: number; max: number; cuentan: number; fecha: string };
+export type ValorArticuloApi = {
+  id: number;
+  precio: number | null;
+  fuente: 'publicado' | 'google' | null;
+  fecha: string | null;
+  /** Último precio medio de usados en eBay; se actualiza cada noche. */
+  medio: MedioApi | null;
+};
 
-/** Lo que vale hoy cada artículo sin vender: precio publicado o última mediana de usados (gratis). */
+/** Lo que vale hoy cada artículo sin vender: precio publicado, precio medio y última mediana de usados en Google. No gasta búsquedas. */
 export function valorInventario() {
   return llamar<{ articulos: ValorArticuloApi[] }>('/api/valor-inventario');
 }
@@ -500,6 +594,8 @@ export type AjustesApi = {
   porcentaje_con_detalles: number;
   porcentaje_cargador: number;
   porcentaje_caja: number;
+  /** A cuánto publicar, contra el precio medio, en %. */
+  regla_publicar: number;
   /** Días que sirve el último precio medio si eBay no contesta. */
   dias_cache: number;
   /** Cámara en vivo: 1 = toma la foto sola, 0 = solo con el botón. */

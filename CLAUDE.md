@@ -61,7 +61,8 @@ producción hasta que la versión web de 2.0 la reemplace.
   inventario. La app no opina si conviene comprar. `wrangler dev` pide sesión de Cloudflare por el binding `AI`.
   Todo precio de referencia pasa por `comparador` (`worker/coincide.js`): si el título no dice el modelo, o es otra versión, generación o
   capacidad, un juego o un accesorio, se marca y no cuenta. `mismoModelo` (`movil/src/datos/ventas.ts`) y `mismoArticulo` (`coincide.js`)
-  siguen la misma regla: si cambia una, cambia la otra. En eBay las consolas se buscan en su categoría (139971) para no traer juegos.
+  siguen la misma regla: si cambia una, cambia la otra. Dos nombres son el mismo artículo solo si son la misma cosa: "Control PS4" no es la consola.
+  En eBay las consolas se buscan en su categoría (139971) para no traer juegos.
 - Rutas nuevas del Worker (2.0): `/api/emparejar`, `/api/operaciones/:id/fotos`, `/api/fotos/:id`
   (R2 `FOTOS_ARTICULOS`), `/api/catalogo` y `/api/codigo` (`worker/catalogo.js`), `/api/cartas`
   (`worker/cartas.js`), `/api/ebay?q=&c=<código>` (`worker/ebay.js`, precio medio de usados),
@@ -75,6 +76,17 @@ producción hasta que la versión web de 2.0 la reemplace.
   si no, el catálogo, pero solo si concuerda con los anuncios (`worker/nombre-catalogo.js`), porque a veces trae otro artículo. Ante la duda
   no contesta (409 con lo que dice cada uno), porque un código da el artículo por verificado. No aflojar esa regla para que conteste más.
   Los anuncios de eBay se guardan máximo 6 h y se muestran con su antigüedad, sin mezclarlos con otras fuentes (lo pide su licencia).
+- Inventario y ventas (Revende 3, Fase 4), solo con el código del dispositivo: `/api/inventario?desde=` (lo que cambió, para la copia del celular),
+  `/api/inventario/:id/cambios` y `/api/inventario/importar` (`worker/inventario.js`). Los datos y las reglas de un artículo están en
+  `worker/operaciones.js`; todo cambio pasa por `cambiarOperacion`, que apunta fecha y origen (`yo` o `muse`) en la tabla `cambios`. Todo registro
+  nuevo manda `clave_unica`, para que un envío repetido no duplique.
+  - El código R-0042 es el `id` de la operación. El precio publicado nunca se toma como el real: si falta el real, se le pregunta a Pablo.
+  - Importar listas (`worker/lista.js`) revisa sin guardar y pregunta lo dudoso. El CSV de la app se reconoce por su columna `precio_nuevo_ref`
+    y conserva los nombres tal cual. Lo que dice que está dañado (`DANADO` en `coincide.js`) lo conserva en el nombre, y en eBay no cuenta para el precio.
+  - Lo que no cabe en los 10 ms de una llamada del plan gratuito corre en el Durable Object `Trabajos` (`worker/trabajos.js`): importar y, cada noche
+    (cron `0 9 * * *`, 3 a.m. en México), el respaldo en R2 (`worker/respaldo.js`, carpeta `respaldos/`; se recupera con `scripts/recuperar.mjs`) y
+    el precio medio de lo que no se ha vendido (tabla `precios_medios`). La cuenta permite 5 tareas programadas; Revende usa 2.
+  - En la app, los artículos se leen y se guardan con `datos/articulos.tsx`; `datos/sincronia.ts` tiene la copia para verlos sin señal.
 - Tarjetas deportivas: `/api/deportivas` (`worker/deportivas.js`): POST identifica con la IA de `reconocer.js` y GET da lo que piden en
   eBay, siempre con el código del dispositivo. En eBay, con envío a México, una consulta en inglés casi no da resultados porque la
   traduce: el año entre paréntesis (`(2018,2018-19)`) lo evita, y `Accept-Language: en-US` deja los títulos en inglés. Las

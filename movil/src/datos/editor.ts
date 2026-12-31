@@ -1,9 +1,8 @@
 /** Operaciones del editor de fotos. Todo ocurre en el teléfono; nada se manda a servicios externos. */
-import { File, Paths } from 'expo-file-system';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { Platform } from 'react-native';
 
-import { API_URL, ENCABEZADO_DISPOSITIVO } from './api';
+import { descargar } from './api';
 
 export type Recorte = 'cuadrado' | 'vertical';
 
@@ -43,16 +42,5 @@ export async function quitarFondo(uri: string): Promise<string> {
   return removeBackground(uri, { trim: false });
 }
 
-/** Copia local de una foto guardada en el Worker (necesita el código del dispositivo). */
-export async function descargarFoto(fotoId: number, codigo: string | null, extension = ''): Promise<string> {
-  const url = `${API_URL}/api/fotos/${fotoId}`;
-  const headers: Record<string, string> = codigo ? { [ENCABEZADO_DISPOSITIVO]: codigo } : {};
-  if (Platform.OS === 'web') {
-    const r = await fetch(url, { headers });
-    if (!r.ok) throw new Error('No se pudo abrir la foto.');
-    return URL.createObjectURL(await r.blob());
-  }
-  const destino = new File(Paths.cache, `foto-${fotoId}-${Date.now()}${extension}`);
-  const archivo = await File.downloadFileAsync(url, destino, { headers, idempotent: true });
-  return archivo.uri;
-}
+/** Copia en el celular de una foto guardada en el servidor. */
+export const descargarFoto = (fotoId: number, extension = '') => descargar(`/api/fotos/${fotoId}`, `foto-${fotoId}-${Date.now()}${extension}`);

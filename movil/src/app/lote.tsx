@@ -5,8 +5,9 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { CampoPesos, Hoja } from '@/components/hoja';
 import { ElegirModelo } from '@/components/elegir-modelo';
+import { BotonGuardar } from '@/components/formulario';
+import { CampoPesos, Hoja } from '@/components/hoja';
 import { PantallaVacia } from '@/components/pantalla-vacia';
 import { ThemedText } from '@/components/themed-text';
 import { AvisoEjemplo, Boton, Destacado, Tarjeta } from '@/components/ui';
@@ -14,9 +15,9 @@ import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
 import { precioDeReventa, repartirLote } from '@/datos/decision';
-import { prepararParaGuardar } from '@/datos/escaneo';
 import { buscar, buscarEjemplo, recordarModelo } from '@/datos/busqueda';
 import { pesos } from '@/datos/formato';
+import { subirFotos } from '@/datos/fotos';
 import { actualizarElemento, busquedasEstimadas, quitarDelLote, useLote, vaciarLote, type ElementoLote } from '@/datos/lote';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -28,9 +29,11 @@ function reventa(e: ElementoLote): { precio: number; fuente: string } | null {
 export default function Lote() {
   const theme = useTheme();
   const lista = useLote();
-  const { sonDeEjemplo, registrarCompra } = useArticulos();
+  const { sonDeEjemplo, registrar, refrescar } = useArticulos();
   const [comprando, setComprando] = useState(false);
   const [pagado, setPagado] = useState('');
+  // Si algo falla a la mitad: lo que ya se guardó, para repartir entre lo que falta solo el resto.
+  const [yaRepartido, setYaRepartido] = useState(0);
   const [registrando, setRegistrando] = useState(false);
   const [errorCompra, setErrorCompra] = useState<string | null>(null);
   const [restantes, setRestantes] = useState<number | null>(null);
@@ -100,30 +103,35 @@ export default function Lote() {
 
   // Al comprar el lote, cada artículo queda registrado con su parte de lo pagado (según lo que vale).
   const conResultado = listos.filter((e) => e.resultado);
-  const partes = repartirLote(Number(pagado) || 0, conResultado.map((e) => reventa(e)?.precio ?? null));
+  const partes = repartirLote(Math.max(0, Number(pagado) - yaRepartido), conResultado.map((e) => reventa(e)?.precio ?? null));
   const registrarLote = async () => {
-    const total = Number(pagado) || 0;
-    if (!(total > 0)) return setErrorCompra('Escribe cuánto pagaste por el lote.');
+    const total = Number(pagado);
     setRegistrando(true);
     setErrorCompra(null);
     for (const [i, e] of conResultado.entries()) {
       const r = e.resultado!;
-      const hecho = await registrarCompra({
-        producto: { nombre: r.nombre, marca: r.marca, categoria: null },
-        precioCompra: partes[i],
-        fechaCompra: hoy(),
-        condicion: 'usado_bueno',
-        lugarCompra: null,
-        verificadoPor: r.verificado ?? 'confirmado',
-        notas: `Parte de un lote de ${conResultado.length} artículos (pagaste ${pesos(total)} en total).`,
-      });
+      const hecho = await registrar(
+        { nombre: r.nombre, marca: r.marca, codigo_barras: r.codigo },
+        {
+          precio_compra: partes[i],
+          fecha_compra: hoy(),
+          condicion: 'usado_bueno',
+          verificado_por: r.verificado ?? 'confirmado',
+          notas: `Parte de un lote en el que pagaste ${pesos(total)} en total.`,
+        },
+        `lote-${e.id}`,
+      );
       if (!hecho.ok) {
         setRegistrando(false);
         return setErrorCompra(`${r.nombre}: ${hecho.error}`);
       }
-      if (!sonDeEjemplo && r.foto) await api.subirFoto(hecho.datos.id, await prepararParaGuardar(r.foto), 'image/jpeg');
+      if (!sonDeEjemplo && r.foto) {
+        await subirFotos(hecho.datos.id, [r.foto]);
+        await refrescar(hecho.datos.id);
+      }
       // Lo ya registrado sale del lote, por si algo falla a la mitad.
       quitarDelLote(e.id);
+      setYaRepartido((n) => n + partes[i]);
     }
     setRegistrando(false);
     setComprando(false);
@@ -239,9 +247,7 @@ export default function Lote() {
           ))}
 
           <Hoja visible={Boolean(eligiendo)} titulo="Confirma el modelo" onCerrar={() => setPorConfirmar(null)}>
-            <ScrollView style={{ maxHeight: 440 }} keyboardShouldPersistTaps="handled">
-              {eligiendo ? <ElegirModelo r={eligiendo} onElegir={elegirModelo} /> : null}
-            </ScrollView>
+            {eligiendo ? <ElegirModelo r={eligiendo} onElegir={elegirModelo} /> : null}
           </Hoja>
 
           <Hoja visible={comprando} titulo="Registrar el lote" onCerrar={() => setComprando(false)}>
@@ -251,7 +257,7 @@ export default function Lote() {
                 ? 'Se reparte según lo que vale cada artículo:'
                 : 'Algunos no tienen precio de reventa, así que se reparte en partes iguales:'}
             </ThemedText>
-            <ScrollView style={{ maxHeight: 220 }} contentContainerStyle={{ gap: Spacing.xs }}>
+            <View style={{ gap: Spacing.xs }}>
               {conResultado.map((e, i) => (
                 <View key={e.id} style={styles.parte}>
                   <ThemedText type="chico" numberOfLines={1} style={{ flex: 1 }}>
@@ -260,20 +266,18 @@ export default function Lote() {
                   <ThemedText type="cuerpoFuerte">{Number(pagado) > 0 ? pesos(partes[i]) : '—'}</ThemedText>
                 </View>
               ))}
-            </ScrollView>
+            </View>
             {listos.length + pendientes.length < lista.length ? (
               <ThemedText type="chico" themeColor="textoTenue">
                 Los artículos que no se encontraron no se registran.
               </ThemedText>
             ) : null}
-            {errorCompra ? (
-              <ThemedText type="chico" accessibilityRole="alert" style={{ color: theme.peligro }}>
-                {errorCompra}
-              </ThemedText>
-            ) : null}
-            <Boton
-              texto={registrando ? 'Registrando…' : `Registrar ${conResultado.length} ${conResultado.length === 1 ? 'artículo' : 'artículos'}`}
-              onPress={registrando ? () => {} : registrarLote}
+            <BotonGuardar
+              texto={`Registrar ${conResultado.length} ${conResultado.length === 1 ? 'artículo' : 'artículos'}`}
+              falta={Number(pagado) > 0 ? null : 'Escribe cuánto pagaste por el lote.'}
+              error={errorCompra}
+              ocupado={registrando}
+              onPress={registrarLote}
             />
           </Hoja>
 

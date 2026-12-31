@@ -10,7 +10,7 @@ export default function SeccionesLayout() {
       <TabList style={{ display: 'none' }}>
         <TabTrigger name="inventario" href="/" />
         <TabTrigger name="buscar" href="/buscar" />
-        <TabTrigger name="historial" href="/historial" />
+        <TabTrigger name="ventas" href="/ventas" />
         <TabTrigger name="estadisticas" href="/estadisticas" />
       </TabList>
       <BarraInferior />

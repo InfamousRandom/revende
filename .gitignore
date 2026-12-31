@@ -7,3 +7,5 @@ node_modules
 out
 .wrangler
 fotos-prueba/
+respaldo*.json
+recuperar.sql

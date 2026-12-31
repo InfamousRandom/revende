@@ -1,19 +1,22 @@
 import { router } from 'expo-router';
-import { Activity, ChevronRight, Minus, Plus } from 'lucide-react-native';
-import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
+import * as Sharing from 'expo-sharing';
+import { Activity, ChevronRight, FileDown, Minus, Plus } from 'lucide-react-native';
+import { useEffect, useState } from 'react';
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 
+import { MensajeError } from '@/components/formulario';
 import { PantallaInterior } from '@/components/pantalla';
 import { ThemedText } from '@/components/themed-text';
-import { Tarjeta } from '@/components/ui';
+import { Boton, Tarjeta, TituloTarjeta } from '@/components/ui';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
-import { aplicarAjuste, cambiarAjuste, mandar, useAjustes, useGuardadoDeAjustes } from '@/datos/ajustes';
-import type { AjustesApi } from '@/datos/api';
-import { pesos } from '@/datos/formato';
+import { aplicarAjuste, cambiarAjuste, mandar, precioParaPublicar, SIN_ESTADO, useAjustes, useGuardadoDeAjustes } from '@/datos/ajustes';
+import { descargar, leerEstado, type AjustesApi, type FuenteApi } from '@/datos/api';
+import { hoy, useArticulos } from '@/datos/articulos';
+import { haceCuanto, pesos } from '@/datos/formato';
 import { NOMBRE_CONDICION } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
-type ClavePorcentaje = Exclude<keyof AjustesApi, 'dias_cache' | 'captura_automatica'>;
+type ClavePorcentaje = Exclude<keyof AjustesApi, 'regla_publicar' | 'dias_cache' | 'captura_automatica'>;
 const ESTADOS: [ClavePorcentaje, string][] = [
   ['porcentaje_sellado', NOMBRE_CONDICION.sellado],
   ['porcentaje_como_nuevo', NOMBRE_CONDICION.como_nuevo],
@@ -26,6 +29,7 @@ const INCLUYE: [ClavePorcentaje, string][] = [
 ];
 // Los mismos límites que revisa el servidor.
 const PORCENTAJE = { minimo: -90, maximo: 200, paso: 5 };
+const REGLA = { minimo: -50, maximo: 50, paso: 5 };
 const DIAS = { minimo: 1, maximo: 30, paso: 1 };
 const EJEMPLO = 1000;
 
@@ -34,6 +38,7 @@ export default function Ajustes() {
   const theme = useTheme();
   const ajustes = useAjustes();
   const guardado = useGuardadoDeAjustes();
+  const { sonDeEjemplo } = useArticulos();
 
   const porcentaje = ([clave, nombre]: [ClavePorcentaje, string]) => {
     const queda = aplicarAjuste(EJEMPLO, ajustes[clave]);
@@ -52,31 +57,33 @@ export default function Ajustes() {
 
   return (
     <PantallaInterior titulo="Ajustes">
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
+      {/* También en Android: la pantalla ya no se encoge sola cuando sale el teclado. */}
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
           <Tarjeta style={{ gap: Spacing.md }}>
-            <View style={{ gap: Spacing.xs }}>
-              <ThemedText type="cuerpoFuerte" accessibilityRole="header">
-                Cuánto cambia el precio medio
-              </ThemedText>
-              <ThemedText type="chico" themeColor="textoSecundario">
-                Según cómo está el artículo y qué trae. Los porcentajes se suman.
-              </ThemedText>
-            </View>
+            <TituloTarjeta texto="Cuánto cambia el precio medio" ayuda="Según cómo está el artículo y qué trae. Los porcentajes se suman." />
             {ESTADOS.map(porcentaje)}
             <View style={[styles.linea, { backgroundColor: theme.borde }]} />
             {INCLUYE.map(porcentaje)}
           </Tarjeta>
 
           <Tarjeta style={{ gap: Spacing.md }}>
-            <View style={{ gap: Spacing.xs }}>
-              <ThemedText type="cuerpoFuerte" accessibilityRole="header">
-                Si eBay no contesta
-              </ThemedText>
-              <ThemedText type="chico" themeColor="textoSecundario">
-                Se usa el último precio medio guardado, si no es más viejo que esto.
-              </ThemedText>
-            </View>
+            <TituloTarjeta
+              texto="En cuánto publicar"
+              ayuda="Al publicar, la app ya trae este precio puesto y tú lo apruebas o lo cambias. Sale del precio medio, ajustado a cómo está el artículo."
+            />
+            <Contador
+              nombre="Precio medio"
+              unidad="%"
+              valor={ajustes.regla_publicar}
+              limites={REGLA}
+              detalle={ajustes.regla_publicar ? `${pesos(EJEMPLO)} → ${pesos(precioParaPublicar(EJEMPLO, SIN_ESTADO, ajustes)?.precio ?? 0)}` : 'Igual al precio medio'}
+              onCambio={(n) => cambiarAjuste('regla_publicar', n)}
+            />
+          </Tarjeta>
+
+          <Tarjeta style={{ gap: Spacing.md }}>
+            <TituloTarjeta texto="Si eBay no contesta" ayuda="Se usa el último precio medio guardado, si no es más viejo que esto." />
             <Contador
               nombre="Días que sirve"
               unidad={ajustes.dias_cache === 1 ? 'día' : 'días'}
@@ -101,6 +108,8 @@ export default function Ajustes() {
               thumbColor="#FFFFFF"
             />
           </Tarjeta>
+
+          {sonDeEjemplo ? null : <Respaldo />}
 
           <Pressable
             accessibilityRole="button"
@@ -135,6 +144,55 @@ export default function Ajustes() {
         </ScrollView>
       </KeyboardAvoidingView>
     </PantallaInterior>
+  );
+}
+
+/** Cuándo fue la última copia automática y, si Pablo quiere una suya, el archivo para guardarlo donde quiera. */
+function Respaldo() {
+  const [ultimo, setUltimo] = useState<FuenteApi | null>(null);
+  const [preparando, setPreparando] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let vigente = true;
+    void leerEstado().then((r) => {
+      if (vigente && r.ok) setUltimo(r.datos.fuentes.find((f) => f.id === 'respaldo-inventario') ?? null);
+    });
+    return () => {
+      vigente = false;
+    };
+  }, []);
+
+  const guardarCopia = async () => {
+    setPreparando(true);
+    setError(null);
+    try {
+      const archivo = await descargar('/api/exportar', `mis-articulos-${hoy()}.csv`);
+      await Sharing.shareAsync(archivo, { mimeType: 'text/csv', dialogTitle: 'Guardar la copia' });
+    } catch {
+      setError('No se pudo preparar la copia. Revisa tu conexión e inténtalo de nuevo.');
+    } finally {
+      setPreparando(false);
+    }
+  };
+
+  return (
+    <Tarjeta style={{ gap: Spacing.md }}>
+      <TituloTarjeta texto="Respaldo" ayuda="Cada noche se guarda sola una copia de todos tus datos en tu servidor." />
+      {ultimo ? (
+        <ThemedText type="chico" themeColor={ultimo.situacion === 'falla' ? 'peligro' : 'texto'}>
+          {ultimo.bien ? `La última: ${haceCuanto(ultimo.bien)}` : 'Todavía no se hace la primera'}
+          {ultimo.situacion === 'falla' && ultimo.falla ? `. Falló ${haceCuanto(ultimo.falla)}: ${ultimo.error}` : ''}.
+        </ThemedText>
+      ) : null}
+      <Boton
+        texto={preparando ? 'Preparando…' : 'Guardar una copia en el celular'}
+        variante="secundario"
+        Icono={FileDown}
+        ocupado={preparando}
+        onPress={() => void guardarCopia()}
+      />
+      <MensajeError error={error} />
+    </Tarjeta>
   );
 }
 

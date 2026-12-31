@@ -1,5 +1,6 @@
 const PESOS = new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 });
 const FECHA_CORTA = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const FECHA_CON_ANIO = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const MES = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 
 export function pesos(monto: number): string {
@@ -11,9 +12,10 @@ export function pesosConSigno(monto: number): string {
   return `${monto < 0 ? '−' : '+'}${PESOS.format(Math.abs(monto))}`;
 }
 
-/** 'AAAA-MM-DD' → "12 oct". */
+/** 'AAAA-MM-DD' → "12 oct"; si no es de este año, "12 oct 2025". */
 export function fechaCorta(fecha: string): string {
-  return FECHA_CORTA.format(new Date(`${fecha}T00:00:00Z`));
+  const formato = fecha.startsWith(`${new Date().getFullYear()}-`) ? FECHA_CORTA : FECHA_CON_ANIO;
+  return formato.format(new Date(`${fecha}T00:00:00Z`));
 }
 
 /** 'AAAA-MM-DD' → "Octubre 2026". */
@@ -27,9 +29,9 @@ export function diasEntre(desde: string, hasta: string): number {
 }
 
 const FECHA_HORA = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-/** Momento ISO → "30 dic, 2:05 p.m." en la hora del celular. */
+/** Momento ISO → "30 dic, 2:05 p.m." en la hora del celular. Con espacios que no se parten, para que quede en un solo renglón. */
 export function fechaYHora(iso: string): string {
-  return FECHA_HORA.format(new Date(iso));
+  return FECHA_HORA.format(new Date(iso)).replace(/\s/g, '\u00a0');
 }
 
 /** Momento ISO → "hace 3 h", "hace 2 días". */

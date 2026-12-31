@@ -1,5 +1,6 @@
 // Revende 2.0, Fase V2: fotos de los artículos en R2 (bucket revende-fotos, binding FOTOS_ARTICULOS).
 // Las rutas pasan por el mismo control de acceso que el historial.
+import { tocarOperacion } from './operaciones.js';
 import { json } from './util.js';
 
 const TIPOS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
@@ -35,12 +36,16 @@ export async function subirFoto(request, env, operacionId) {
 
   const clave = `operaciones/${operacionId}/${crypto.randomUUID()}.${TIPOS[tipo]}`;
   await env.FOTOS_ARTICULOS.put(clave, bytes, { httpMetadata: { contentType: tipo } });
-  const foto = await env.DB.prepare(
-    'INSERT INTO fotos (operacion_id, clave, tipo, orden) VALUES (?, ?, ?, ?) RETURNING id, tipo, orden, creado_en',
-  )
-    .bind(operacionId, clave, tipo, max == null ? 0 : max + 1)
-    .first();
-  return json({ ok: true, foto }, 201);
+  const [{ results }] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO fotos (operacion_id, clave, tipo, orden) VALUES (?, ?, ?, ?) RETURNING id, tipo, orden, creado_en').bind(
+      operacionId,
+      clave,
+      tipo,
+      max == null ? 0 : max + 1,
+    ),
+    tocarOperacion(env, operacionId),
+  ]);
+  return json({ ok: true, foto: results[0] }, 201);
 }
 
 export async function servirFoto(env, id) {
@@ -61,7 +66,7 @@ export async function hacerPortada(env, id) {
   const { minimo } = await env.DB.prepare('SELECT min(orden) AS minimo FROM fotos WHERE operacion_id = ?')
     .bind(fila.operacion_id)
     .first();
-  await env.DB.prepare('UPDATE fotos SET orden = ? WHERE id = ?').bind((minimo ?? 0) - 1, id).run();
+  await env.DB.batch([env.DB.prepare('UPDATE fotos SET orden = ? WHERE id = ?').bind((minimo ?? 0) - 1, id), tocarOperacion(env, fila.operacion_id)]);
   return listarFotos(env, fila.operacion_id);
 }
 
@@ -74,7 +79,7 @@ export async function ordenarFotos(request, env, operacionId) {
   if (ids.length !== actuales.size || !ids.every((i) => actuales.has(i))) {
     return json({ ok: false, error: 'La lista no coincide con las fotos del artículo' }, 400);
   }
-  await env.DB.batch(ids.map((id, orden) => env.DB.prepare('UPDATE fotos SET orden = ? WHERE id = ?').bind(orden, id)));
+  await env.DB.batch([...ids.map((id, orden) => env.DB.prepare('UPDATE fotos SET orden = ? WHERE id = ?').bind(orden, id)), tocarOperacion(env, operacionId)]);
   return listarFotos(env, operacionId);
 }
 
@@ -82,7 +87,7 @@ export async function borrarFoto(env, id) {
   const fila = await env.DB.prepare('SELECT clave, operacion_id FROM fotos WHERE id = ?').bind(id).first();
   if (!fila) return json({ ok: false, error: 'Esa foto no existe' }, 404);
   if (env.FOTOS_ARTICULOS) await env.FOTOS_ARTICULOS.delete(fila.clave);
-  await env.DB.prepare('DELETE FROM fotos WHERE id = ?').bind(id).run();
+  await env.DB.batch([env.DB.prepare('DELETE FROM fotos WHERE id = ?').bind(id), tocarOperacion(env, fila.operacion_id)]);
   return listarFotos(env, fila.operacion_id);
 }
 

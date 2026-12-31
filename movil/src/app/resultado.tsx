@@ -202,6 +202,7 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
       params: {
         nombre: r.nombre,
         marca: r.marca ?? '',
+        codigo: r.codigo ?? '',
         categoria: r.categoria ?? '',
         maximo: String(Math.max(maximo, 0)),
         precio: piden,
@@ -432,9 +433,7 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
       </SafeAreaView>
 
       <Hoja visible={eligiendo} titulo="Confirma el modelo" onCerrar={() => setEligiendo(false)}>
-        <ScrollView style={{ maxHeight: 440 }} keyboardShouldPersistTaps="handled">
-          <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
-        </ScrollView>
+        <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
       </Hoja>
     </SafeAreaView>
   );

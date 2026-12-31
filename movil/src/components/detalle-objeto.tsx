@@ -3,7 +3,7 @@ import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { BadgeCheck, HandCoins, ListChecks, PencilLine, RefreshCw, Trash2 } from 'lucide-react-native';
 import { useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { ElegirModelo } from '@/components/elegir-modelo';
 import { OpcionMenu } from '@/components/hoja';
@@ -30,7 +30,6 @@ export function DetalleObjeto({
   onCerrar: () => void;
 }) {
   const theme = useTheme();
-  const { height } = useWindowDimensions();
   const [corrigiendo, setCorrigiendo] = useState(false);
 
   const registrar = () =>
@@ -39,6 +38,7 @@ export function DetalleObjeto({
       params: {
         nombre: o.nombre,
         marca: o.marca ?? '',
+        codigo: o.codigo ?? '',
         foto: o.imagen ?? '',
         verificado: o.verificado ?? '',
         condicion: o.estado.condicion ?? '',
@@ -54,7 +54,7 @@ export function DetalleObjeto({
     });
 
   return (
-    <ScrollView style={{ maxHeight: height * 0.72 }} contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
+    <View style={{ gap: Spacing.lg }}>
       <View style={styles.encabezado}>
         {o.imagen ? <Image source={{ uri: o.imagen }} style={[styles.imagen, { backgroundColor: theme.superficieAlta }]} contentFit="cover" /> : null}
         <View style={{ flex: 1, gap: Spacing.xs }}>
@@ -151,15 +151,11 @@ export function DetalleObjeto({
           quitarObjeto(o.id);
         }}
       />
-    </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  contenido: {
-    gap: Spacing.lg,
-    paddingBottom: Spacing.sm,
-  },
   encabezado: {
     flexDirection: 'row',
     alignItems: 'center',

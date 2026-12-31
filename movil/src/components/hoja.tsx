@@ -1,9 +1,10 @@
-/** Hoja que sube desde abajo (como en SellRaze) para capturas rápidas y menús de acciones. */
+/** Hoja que sube desde abajo (como en SellRaze) para capturas rápidas y menús de acciones. Si lo de adentro no cabe, se desliza. */
 import { X } from 'lucide-react-native';
 import type { ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Campo } from '@/components/formulario';
 import { ThemedText } from '@/components/themed-text';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
@@ -43,7 +44,9 @@ export function Hoja({
               <X size={IconSize.sm} color={theme.texto} />
             </Pressable>
           </View>
-          {children}
+          <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: Spacing.lg }} keyboardShouldPersistTaps="handled">
+            {children}
+          </ScrollView>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -64,10 +67,7 @@ export function CampoPesos({
 }) {
   const theme = useTheme();
   return (
-    <View style={{ gap: Spacing.xs }}>
-      <ThemedText type="chico" themeColor="textoSecundario">
-        {etiqueta}
-      </ThemedText>
+    <Campo etiqueta={etiqueta}>
       <View style={[styles.campo, { borderColor: theme.borde, backgroundColor: theme.superficie }]}>
         <ThemedText themeColor="textoTenue">$</ThemedText>
         <TextInput
@@ -80,7 +80,7 @@ export function CampoPesos({
           style={[styles.entrada, { color: theme.texto }]}
         />
       </View>
-    </View>
+    </Campo>
   );
 }
 
@@ -118,6 +118,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   hoja: {
+    maxHeight: '92%',
     borderTopLeftRadius: Radius.xl,
     borderTopRightRadius: Radius.xl,
     paddingHorizontal: Spacing.lg,

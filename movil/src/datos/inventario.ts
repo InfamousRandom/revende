@@ -1,16 +1,15 @@
 /**
- * Cuentas sobre lo que tienes sin vender: cuánto tiempo lleva cada artículo, cuáles están estancados
- * y cuánto vale hoy (precio publicado o última mediana de usados en Google Shopping; nunca estimado).
+ * Cuentas sobre lo que tienes: cuánto lleva cada artículo, cuáles están estancados y cuánto vale hoy (en cuánto lo publicaste, el
+ * precio medio de usados en eBay o la última mediana de Google Shopping; nunca estimado).
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 
+import { ajusteDe, aplicarAjuste, comoEsta } from './ajustes';
 import * as api from './api';
+import type { AjustesApi, ValorArticuloApi } from './api';
 import { hoy, useArticulos } from './articulos';
-import { diasEntre } from './formato';
-import { estadoDe, type Articulo, type Condicion } from './tipos';
-import { NOMBRE_CONDICION, loQueTrae } from './tipos';
-
-const sinVender = (a: Articulo) => ['inventario', 'publicado'].includes(estadoDe(a));
+import { diasEntre, normal } from './formato';
+import { NOMBRE_CONDICION, codigoDe, gananciaDe, loQueTrae, sinVender, type Articulo, type Producto } from './tipos';
 
 /** Días desde la compra de un artículo que sigue sin venderse. */
 export function diasSinVender(a: Articulo): number | null {
@@ -40,53 +39,103 @@ export function estancados(articulos: Articulo[]): { articulo: Articulo; dias: n
     .sort((a, b) => b.dias - a.dias);
 }
 
-export type ValorHoy = { precio: number; fuente: 'publicado' | 'google'; fecha: string | null };
-
-/** Valor de hoy de cada artículo sin vender, por id. En modo de ejemplo solo cuenta el precio publicado. */
-export function useValorInventario(): Map<number, ValorHoy> {
-  const { articulos, sonDeEjemplo } = useArticulos();
-  const [remoto, setRemoto] = useState<api.ValorArticuloApi[]>([]);
-  // Se vuelve a pedir cuando cambian los artículos sin vender o sus precios publicados.
-  const firma = articulos
-    .filter(sinVender)
-    .map((a) => `${a.id}:${a.precioPublicado ?? ''}`)
-    .join(',');
-
-  useEffect(() => {
-    if (sonDeEjemplo) return;
-    let vigente = true;
-    void api.valorInventario().then((r) => {
-      if (vigente && r.ok) setRemoto(r.datos.articulos);
-    });
-    return () => {
-      vigente = false;
-    };
-  }, [sonDeEjemplo, firma]);
-
-  return useMemo(() => {
-    const mapa = new Map<number, ValorHoy>();
-    if (sonDeEjemplo) {
-      for (const a of articulos) if (sinVender(a) && a.precioPublicado) mapa.set(a.id, { precio: a.precioPublicado, fuente: 'publicado', fecha: null });
-    } else {
-      for (const v of remoto) if (v.precio != null && v.fuente) mapa.set(v.id, { precio: v.precio, fuente: v.fuente, fecha: v.fecha });
-    }
-    return mapa;
-  }, [sonDeEjemplo, articulos, remoto]);
+/** La ganancia de varias ventas y de cuántas sale: de las que no dicen cuánto costaron no se puede saber. */
+export function gananciaTotal(ventas: Articulo[]): { total: number; de: number } {
+  const ganancias = ventas.map(gananciaDe).filter((g) => g !== null);
+  return { total: ganancias.reduce((s, g) => s + g, 0), de: ganancias.length };
 }
 
+export type ValorHoy = { precio: number; fuente: 'publicado' | 'ebay' | 'google'; fecha: string | null };
+
+/** Lo que vale hoy un artículo sin vender y de dónde sale; null si no hay datos. */
+export function valorDe(a: Articulo, v: ValorArticuloApi | undefined, ajustes: AjustesApi): ValorHoy | null {
+  if (!sinVender(a)) return null;
+  if (a.precioPublicado) return { precio: a.precioPublicado, fuente: 'publicado', fecha: a.fechaPublicado };
+  const medio = v?.medio && aplicarAjuste(v.medio.precio, ajusteDe(comoEsta(a), ajustes)?.porcentaje ?? 0);
+  if (medio) return { precio: medio, fuente: 'ebay', fecha: v.medio!.fecha };
+  return v?.fuente === 'google' && v.precio ? { precio: v.precio, fuente: 'google', fecha: v.fecha } : null;
+}
+
+// Los precios guardados en el servidor. Se comparten entre pantallas para no pedirlos cada vez que se abre un artículo.
+const VIGENCIA = 10 * 60 * 1000;
+let valores = { deQue: '', hora: 0, porId: new Map<number, ValorArticuloApi>() };
+const oyentes = new Set<() => void>();
+
+async function pedirValores(deQue: string) {
+  const antes = valores;
+  valores = { ...valores, deQue, hora: Date.now() };
+  const r = await api.valorInventario();
+  if (valores.deQue !== deQue) return; // ya se pidió otra vez
+  valores = r.ok ? { ...valores, porId: new Map(r.datos.articulos.map((v) => [v.id, v])) } : antes;
+  oyentes.forEach((o) => o());
+}
+
+/** Precios guardados de cada artículo sin vender, por id. No gasta búsquedas. */
+export function useValores(): Map<number, ValorArticuloApi> {
+  const { articulos, sonDeEjemplo } = useArticulos();
+  const leer = () => valores.porId;
+  const porId = useSyncExternalStore(
+    (o) => {
+      oyentes.add(o);
+      return () => oyentes.delete(o);
+    },
+    leer,
+    leer,
+  );
+  const deQue = articulos.filter(sinVender).map((a) => `${a.id}:${a.nombre}`).join('|');
+  useEffect(() => {
+    if (sonDeEjemplo || !deQue) return;
+    if (deQue !== valores.deQue || Date.now() - valores.hora > VIGENCIA) void pedirValores(deQue);
+  }, [sonDeEjemplo, deQue]);
+  return porId;
+}
+
+/** Vuelve a consultar eBay para un artículo; el servidor guarda el precio medio nuevo. */
+export async function actualizarMedio(a: Articulo) {
+  const r = await api.buscarEbay(a.nombre, a.codigoBarras);
+  if (r.ok) await pedirValores(valores.deQue);
+  return r;
+}
+
+/** ¿Trae todas esas palabras? También pegadas: "WH1000XM4" es "WH-1000XM4". */
+export function dice({ nombre, marca, modelo }: Pick<Producto, 'nombre' | 'marca' | 'modelo'>, texto: string): boolean {
+  const todo = normal(`${nombre} ${marca ?? ''} ${modelo ?? ''}`);
+  return normal(texto)
+    .split(' ')
+    .every((p) => todo.includes(p) || todo.replace(/ /g, '').includes(p));
+}
+
+/** ¿Es lo que se busca? Por su código ("R-0042", "42") o por lo que dice. */
+export function coincide(a: Articulo, texto: string): boolean {
+  const codigo = /^r?\s*0*(\d{1,6})$/.exec(normal(texto));
+  return (codigo !== null && Number(codigo[1]) === a.id) || dice(a, texto);
+}
+
+/** Tu catálogo: cada producto que has comprado o vendido, una vez. */
+export function productosDe(articulos: Articulo[]): Producto[] {
+  return [...new Map(articulos.map((a) => [a.productoId, { id: a.productoId, nombre: a.nombre, marca: a.marca, modelo: a.modelo, categoria: a.categoria }])).values()];
+}
+
+export type Anuncio = { titulo: string; descripcion: string; precio: string };
+
 /** Texto inicial del anuncio; Pablo lo edita antes de compartir. Las notas son privadas y no se incluyen. */
-export function borradorAnuncio(a: Articulo, precio: number | null): { titulo: string; descripcion: string } {
-  const condicion = a.condicion ? NOMBRE_CONDICION[a.condicion as Condicion] : null;
+export function borradorAnuncio(a: Articulo, precio: number | null): Anuncio {
+  const condicion = a.condicion ? NOMBRE_CONDICION[a.condicion] : null;
   const trae = loQueTrae(a);
   const titulo = [a.nombre, condicion].filter(Boolean).join(' · ');
   const descripcion = [
-    `${a.nombre}${a.marca && !a.nombre.toLowerCase().includes(a.marca.toLowerCase()) ? ` (${a.marca})` : ''}.`,
+    `${a.nombre}${a.marca && !normal(a.nombre).includes(normal(a.marca)) ? ` (${a.marca})` : ''}.`,
     condicion ? `Condición: ${condicion.toLowerCase()}.` : null,
     trae ? `${trae}.` : null,
-    precio ? `Precio: $${precio.toLocaleString('es-MX')}.` : null,
     'Entrega en persona. Pregunta sin compromiso.',
   ]
     .filter(Boolean)
     .join('\n');
-  return { titulo, descripcion };
+  return { titulo, descripcion, precio: precio ? String(precio) : '' };
+}
+
+/** El anuncio completo. Al final siempre lleva el código del artículo, para relacionarlo con su venta. */
+export function textoDeAnuncio(id: number, { titulo, descripcion, precio }: Anuncio): string {
+  const n = Number(precio);
+  return [titulo.trim(), descripcion.trim(), n > 0 ? `Precio: $${n.toLocaleString('es-MX')}.` : '', codigoDe(id)].filter(Boolean).join('\n\n');
 }

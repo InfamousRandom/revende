@@ -10,8 +10,10 @@ import { guiaPokemon, prepararGuia } from './guia-pokemon.js';
 import { identificarDeportiva, preciosDeportivas } from './deportivas.js';
 import { ebay } from './ebay.js';
 import { estado, leerCuota } from './estado.js';
+import { inventario } from './inventario.js';
 import { corregir, reconocer, soloDispositivo } from './reconocer.js';
 import { historial, esRutaHistorial, productosDelCatalogo } from './historial.js';
+import { trabajarDeNoche } from './trabajos.js';
 const MODELO_DEFECTO = 'gemini-3-flash-preview';
 
 const instrucciones = (consulta) => `Eres un asistente para una persona que compra y revende articulos en Mexico.
@@ -587,11 +589,14 @@ function conCors(request, respuesta) {
 }
 
 export { GuiaPokemon } from './guia-pokemon.js';
+export { Trabajos } from './trabajos.js';
+
+const DE_NOCHE = '0 9 * * *';
 
 export default {
-  // Guía de precios Pokémon del día (ver triggers en wrangler.jsonc).
-  async scheduled(_evento, env) {
-    await prepararGuia(env);
+  // De noche, el respaldo y los precios del inventario; por la tarde, la guía Pokémon del día (ver triggers en wrangler.jsonc).
+  async scheduled(evento, env) {
+    await (evento.cron === DE_NOCHE ? trabajarDeNoche(env) : prepararGuia(env));
   },
   async fetch(request, bindings, ctx) {
     // `esperar`: lo que se apunta en segundo plano termina aunque ya se haya contestado (anotar.js).
@@ -684,11 +689,12 @@ async function manejar(request, env, url) {
     }
   }
 
-  // Pantallas de estado y de ajustes: solo con el código del dispositivo.
-  if (url.pathname === '/api/estado' || url.pathname === '/api/ajustes') {
+  // Inventario, estado y ajustes de la app: solo con el código del dispositivo.
+  if (['/api/estado', '/api/ajustes', '/api/inventario'].includes(url.pathname) || url.pathname.startsWith('/api/inventario/')) {
     try {
       const sinPermiso = await soloDispositivo(request, env);
       if (sinPermiso) return sinPermiso;
+      if (url.pathname.startsWith('/api/inventario')) return await inventario(request, env, url);
       if (url.pathname === '/api/ajustes') return await ajustes(request, env);
       return request.method === 'GET' ? await estado(env) : json({ ok: false, error: 'Usa GET' }, 405);
     } catch (e) {

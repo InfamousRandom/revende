@@ -6,6 +6,8 @@ import { usoDeIa } from './reconocer.js';
 import { json } from './util.js';
 
 const con = (...llaves) => (env) => llaves.every((k) => Boolean(env[k]));
+const HORA = 60 * 60 * 1000;
+// `horas`: si una tarea lleva más que eso sin terminar bien, falló aunque nadie lo haya apuntado.
 const FUENTES = [
   { id: 'gemini', nombre: 'Gemini', uso: 'Identificar por foto', lista: con('GEMINI_API_KEY') },
   { id: 'gemini-dos', nombre: 'Gemini (segundo modelo)', uso: 'Identificar por foto si el primero falla', lista: con('GEMINI_API_KEY') },
@@ -15,6 +17,8 @@ const FUENTES = [
   { id: 'mercado-libre', nombre: 'Mercado Libre', uso: 'Nombre y marca del catálogo, códigos de barras', lista: con('ML_CLIENT_ID', 'ML_CLIENT_SECRET') },
   { id: 'upcitemdb', nombre: 'UPCitemdb', uso: 'Códigos de barras que no están en Mercado Libre ni en eBay' },
   { id: 'guia-pokemon', nombre: 'Guía de precios Pokémon', uso: 'Tarea diaria', lista: con('GUIA') },
+  { id: 'precios-inventario', nombre: 'Precios del inventario', uso: 'Precio medio de lo que tienes sin vender, cada noche', lista: con('TRABAJOS'), horas: 36 },
+  { id: 'respaldo-inventario', nombre: 'Respaldo', uso: 'Copia de todos tus datos, cada noche', lista: con('TRABAJOS', 'FOTOS_ARTICULOS'), horas: 36 },
   { id: 'tcgdex', nombre: 'TCGdex', uso: 'Cartas Pokémon mientras no hay guía' },
   { id: 'cambio', nombre: 'Tipo de cambio', uso: 'Pasar a pesos las cartas Pokémon' },
 ];
@@ -50,8 +54,12 @@ export async function estado(env) {
     fechaDeGuia(env).catch(() => null),
   ]);
   const apuntes = new Map(results.map((r) => [r.fuente, r]));
-  const fuentes = FUENTES.map(({ id, nombre, uso, lista }) => {
-    const { bien = null, falla = null, error = null } = apuntes.get(id) ?? {};
+  const fuentes = FUENTES.map(({ id, nombre, uso, lista, horas }) => {
+    let { bien = null, falla = null, error = null } = apuntes.get(id) ?? {};
+    if (horas && bien && !(falla > bien) && Date.now() - Date.parse(bien) > horas * HORA) {
+      falla = new Date(Date.parse(bien) + 24 * HORA).toISOString();
+      error = 'No corrió cuando debía';
+    }
     const situacion = lista && !lista(env) ? 'sin-llave' : falla && (!bien || falla > bien) ? 'falla' : bien ? 'bien' : 'sin-uso';
     return { id, nombre, uso, situacion, bien, falla, error };
   });

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 
 import { cuandoSeRechaceElCodigo } from './api';
 import { borrarCodigo, guardarCodigo, leerCodigo } from './dispositivo';
+import { olvidarCopia } from './sincronia';
 
 type Estado = 'cargando' | 'emparejado' | 'sin_emparejar' | 'ejemplo';
 
@@ -38,6 +39,7 @@ export function EmparejadoProvider({ children }: { children: ReactNode }) {
 
   const olvidar = useCallback(async () => {
     await borrarCodigo();
+    olvidarCopia();
     setCodigo(null);
     setEstado('sin_emparejar');
   }, []);

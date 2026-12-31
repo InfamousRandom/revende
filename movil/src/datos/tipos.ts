@@ -1,10 +1,11 @@
 /** Tipos de la app. Siguen el modelo de D1 (`migrations/`); montos en pesos enteros. */
+import { diasEntre } from './formato';
 
 export type Condicion = 'sellado' | 'como_nuevo' | 'usado_bueno' | 'con_detalles';
 /** Cómo se confirmó el modelo exacto. Sin esto el artículo no entra al inventario. */
 export type VerificadoPor = 'codigo' | 'etiqueta' | 'confirmado';
 export type Canal = 'en_persona' | 'marketplace' | 'otro';
-export type Estado = 'inventario' | 'publicado' | 'vendido' | 'descartado';
+export type Estado = 'inventario' | 'publicado' | 'apartado' | 'vendido' | 'descartado';
 
 /** Una operación de compra/venta con los datos de su producto. */
 export type Articulo = {
@@ -12,25 +13,35 @@ export type Articulo = {
   productoId: number;
   nombre: string;
   marca: string | null;
+  modelo: string | null;
+  codigoBarras: string | null;
   /** Texto libre, guardado en minúsculas y sin acentos (ej. "consolas"). */
   categoria: string | null;
   condicion: Condicion | null;
   /** null = no se sabe. */
-  traeCargador?: boolean | null;
-  traeCaja?: boolean | null;
-  /** Puede faltar en ventas importadas sin compra registrada. */
+  traeCargador: boolean | null;
+  traeCaja: boolean | null;
+  /** Puede faltar en ventas que se apuntaron sin su compra. */
   precioCompra: number | null;
   fechaCompra: string | null;
-  lugarCompra?: string | null;
-  precioPublicado?: number | null;
-  fechaPublicado?: string | null;
-  precioVenta?: number | null;
-  fechaVenta?: string | null;
-  canal?: Canal | null;
-  fechaDescartado?: string | null;
-  notas?: string | null;
+  lugarCompra: string | null;
+  envio: number;
+  otrosGastos: number;
+  precioPublicado: number | null;
+  fechaPublicado: string | null;
+  fechaApartado: string | null;
+  /** El real, no el publicado: puede haber regateo. */
+  precioVenta: number | null;
+  fechaVenta: string | null;
+  canal: Canal | null;
+  fechaDescartado: string | null;
+  verificadoPor: VerificadoPor;
+  notas: string | null;
   fotos: number;
   portadaId: number | null;
+  /** Momento en que se registró y del último cambio, según el servidor. */
+  creadoEn: string;
+  actualizadoEn: string;
 };
 
 export type Producto = {
@@ -39,7 +50,6 @@ export type Producto = {
   marca: string | null;
   categoria: string | null;
   modelo: string | null;
-  operaciones?: number;
 };
 
 export type Foto = { id: number; tipo: string; orden: number };
@@ -67,13 +77,30 @@ export type ResultadoEscaneo = {
 export function estadoDe(a: Articulo): Estado {
   if (a.fechaVenta) return 'vendido';
   if (a.fechaDescartado) return 'descartado';
+  if (a.fechaApartado) return 'apartado';
   if (a.fechaPublicado) return 'publicado';
   return 'inventario';
 }
 
+/** Lo que tienes: ni vendido ni descartado. */
+export const sinVender = (a: Articulo) => !a.fechaVenta && !a.fechaDescartado;
+
+/** 42 → "R-0042": va al final del anuncio para relacionar anuncio, venta e inventario. */
+export const codigoDe = (id: number) => `R-${String(id).padStart(4, '0')}`;
+
+/** Lo que gastaste en él además de comprarlo: envío, reparación… */
+export const gastosDe = (a: Articulo) => a.envio + a.otrosGastos;
+
+/** Compra más gastos. */
+export const costoDe = (a: Articulo) => (a.precioCompra == null ? null : a.precioCompra + gastosDe(a));
+
 export function gananciaDe(a: Articulo): number | null {
-  return a.precioVenta == null || a.precioCompra == null ? null : a.precioVenta - a.precioCompra;
+  const costo = costoDe(a);
+  return a.precioVenta == null || costo == null ? null : a.precioVenta - costo;
 }
+
+/** Días que tardó en venderse, desde que lo compraste. */
+export const diasEnVender = (a: Articulo) => (a.fechaVenta && a.fechaCompra ? diasEntre(a.fechaCompra, a.fechaVenta) : null);
 
 export const NOMBRE_CONDICION: Record<Condicion, string> = {
   sellado: 'Sellado',
@@ -95,8 +122,9 @@ export const NOMBRE_VERIFICADO: Record<VerificadoPor, string> = {
 };
 
 export const NOMBRE_ESTADO: Record<Estado, string> = {
-  inventario: 'En inventario',
+  inventario: 'Por publicar',
   publicado: 'Publicado',
+  apartado: 'Apartado',
   vendido: 'Vendido',
   descartado: 'Descartado',
 };
@@ -119,6 +147,8 @@ export type OperacionApi = {
   producto_id: number;
   producto: string;
   marca: string | null;
+  modelo: string | null;
+  codigo_barras: string | null;
   categoria: string | null;
   condicion: Condicion | null;
   /** 1, 0 o null (no se sabe). */
@@ -127,15 +157,21 @@ export type OperacionApi = {
   precio_compra: number | null;
   fecha_compra: string | null;
   lugar_compra: string | null;
+  envio_mxn: number;
+  otros_gastos_mxn: number;
   precio_publicado: number | null;
   fecha_publicado: string | null;
+  fecha_apartado: string | null;
   precio_venta: number | null;
   fecha_venta: string | null;
   canal: Canal | null;
   fecha_descartado: string | null;
+  verificado_por: VerificadoPor;
   notas: string | null;
   fotos: number;
   portada_id: number | null;
+  creado_en: string;
+  actualizado_en: string;
 };
 
 const siONo = (v: number | null | undefined) => (v == null ? null : v === 1);
@@ -146,6 +182,8 @@ export function articuloDeApi(o: OperacionApi): Articulo {
     productoId: o.producto_id,
     nombre: o.producto,
     marca: o.marca,
+    modelo: o.modelo,
+    codigoBarras: o.codigo_barras,
     categoria: o.categoria,
     condicion: o.condicion,
     traeCargador: siONo(o.trae_cargador),
@@ -153,14 +191,20 @@ export function articuloDeApi(o: OperacionApi): Articulo {
     precioCompra: o.precio_compra,
     fechaCompra: o.fecha_compra,
     lugarCompra: o.lugar_compra,
+    envio: o.envio_mxn,
+    otrosGastos: o.otros_gastos_mxn,
     precioPublicado: o.precio_publicado,
     fechaPublicado: o.fecha_publicado,
+    fechaApartado: o.fecha_apartado,
     precioVenta: o.precio_venta,
     fechaVenta: o.fecha_venta,
     canal: o.canal,
     fechaDescartado: o.fecha_descartado,
+    verificadoPor: o.verificado_por,
     notas: o.notas,
-    fotos: o.fotos ?? 0,
-    portadaId: o.portada_id ?? null,
+    fotos: o.fotos,
+    portadaId: o.portada_id,
+    creadoEn: o.creado_en,
+    actualizadoEn: o.actualizado_en,
   };
 }

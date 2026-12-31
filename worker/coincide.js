@@ -92,6 +92,23 @@ const INCLUIDO = /\b(con|with|w|incluye|y|mit) (su |cable )?(cables?|cargador|ch
 // "Parte # V-U0018" es el número del aparato, no una parte suelta.
 const NUMERO_DE_PARTE = /\b(part|parte|p\/?n)\s*(#|no\.|number|numero|num\.)/g;
 
+// "Sin fallas", "no dañado" y "caja dañada" no quieren decir que el artículo esté mal.
+const NO_ES_DANO = '(?<!\\b(?:sin|no|ni|nada|nunca|cero|0|ninguna?|no tiene|not|never|caja|empaque|box) )';
+/** El título dice que está dañado o que es para piezas: no vale lo que el bueno. Al compararlo se ve la frase: "pantalla rota". */
+export const DANADO = new RegExp(
+  [
+    // Un "kit para reparar celulares" sí sirve.
+    '(?<!\\b(?:kit|herramientas?|tools?|estaci[oó]n|juego)\\b.*)(?:\\b(?:para|por|solo|for) |\\bp/ ?)(?:refacci[oó]n(?:es)?|piezas|partes|repuestos?|reparar|reparaci[oó]n|arreglar|parts|spares?|repair)\\b',
+    '\\bno (?:prende|enciende|funcionan?|carga|sirven?|lee|jala|da (?:imagen|video|se[ñn]al|audio))\\b',
+    "\\b(?:not|isn'?t|doesn'?t|won'?t) (?:work(?:ing)?|turn on|power on|charg(?:e|ing))\\b",
+    `${NO_ES_DANO}\\bfall[ao]s?\\b(?: (?:de|en) (?:el |la |los |las )?[a-záéíóúñ]+)?`,
+    `${NO_ES_DANO}\\b(?:(?:pantalla|cristal|vidrio|display|touch|tapa|carcasa|bisagra)(?: traser[oa]| delanter[oa])? (?:muy )?)?(?:descompuest|da[ñn]ad|rot|estrellad|quebrad|agrietad|defectuos|averiad)[oa]s?(?![a-zñ])`,
+    `${NO_ES_DANO}\\b(?:broken|cracked|damaged|faulty|defective)\\b`,
+    '\\b(?:con icloud(?! (?:libre|limpi[oa]|desactivad[oa]))|icloud (?:activo|activad[oa]|bloquead[oa]|locked)|(?:bloquead[oa]|locked) (?:por|con|de|by|to) icloud)\\b',
+  ].join('|'),
+  'i',
+);
+
 /** Título sin lo que solo describe lo incluido, para buscar palabras de accesorio. */
 export const sinIncluidos = (titulo) => ` ${limpiar(normalizar(titulo).replace(NUMERO_DE_PARTE, ' ')).replace(INCLUIDO, ' ').replace(/[^a-z0-9+]+/g, ' ').trim()} `;
 
@@ -207,6 +224,26 @@ export const esConsola = (consulta) =>
       .join(' '),
   );
 
+// "LG 24\"", "14 pies" y "rodada 26" no dicen qué modelo es.
+const MEDIDA =
+  /\b(?:talla|rodada|size)\s+\d+(?:[.,]\d+)?|\d+(?:[.,]\d+)?\s*(?:["”″]|''|(?:pies|pulgadas?|pulg|cm|metros?|kg|kilos?|litros?|lts?|velocidades|tazas|puertas|piezas|pzas?|canales|plazas|personas|quemadores)\b)/gi;
+const EN_PULGADAS = /\b(?:tv|televisi[oó]n|pantalla|monitor)\b/i;
+
+/**
+ * "Audífonos Sony" con modelo "WH-1000XM4" → "Audífonos Sony WH-1000XM4". Si el nombre ya lo dice, queda igual. Tampoco se agrega el
+ * número de fábrica de algo que ya se sabe cuál es ("PlayStation 5 Slim", CFI-2015): nadie lo anuncia así y no habría precios.
+ */
+export function nombreConModelo(nombre, modelo) {
+  const junto = (t) => limpiar(t).replace(/[^a-z0-9]/g, '');
+  const [n, m] = [junto(nombre), junto(modelo ?? '')];
+  if (!m || n.includes(m)) return nombre;
+  const { modelos, propias } = analizar(nombre.replace(MEDIDA, ' ').replace(EN_PULGADAS.test(nombre) ? /\b\d\d\b/g : '', ' '));
+  const seSabeCual = esConsola(nombre) || (!esGenerico(nombre) && [...modelos, ...propias].some((p) => /\d/.test(p)));
+  const deFabrica = DEL_FABRICANTE.test(modelo) || (/^\S+$/.test(modelo) && m.length >= 4 && /\d/.test(m));
+  if (seSabeCual && deFabrica) return nombre;
+  return m.includes(n) ? modelo : `${nombre} ${modelo}`; // "Flip 6" y "JBL Flip 6"
+}
+
 const ANTES_DE_CONSOLA = palabras(`nintendo sony microsoft sega valve playstation videojuegos juegos-de-video reacondicionado reacondicionada
   refurbished renewed seminuevo seminueva semi oficial official genuine authentic autentico autentica paquete bundle system sistema increible`);
 // "Mario Kart 8 Deluxe - Nintendo Switch": el nombre de la consola va después del nombre del juego.
@@ -227,11 +264,15 @@ const LETRAS = 'nano|x|s|se|sl|fe|xl|air';
 // Del 10 en adelante solo con "Series" o "generación": "Switch 1.1" queda como 11 y es la misma.
 const OTRO = `(?:[2-9](?:anc)?|series? (?:[2-9]|1\\d))(?![a-z0-9])(?![ -](?:${SE_CUENTA})\\b)|(?!x \\d+(?![a-z0-9]))(?:${LETRAS})(?![a-z0-9])`;
 
+// La PlayStation 5 y la Xbox One S sin lector de discos valen menos; la Series S nunca lo trae.
+const esDigital = (t) => /\bdigital\b(?! (?:code|download|game|copy|codigo|juego))/.test(t) && !/\bseries s\b/.test(t);
+
 export const OTRA_VERSION = 'Es otra versión';
 export const OTRO_MODELO = 'Es otro modelo';
 const LOTE_O_PAQUETE = 'Parece lote o paquete';
 const SIN_MODELO = 'Falta el modelo';
 const JUEGO = 'Parece un juego, no la consola';
+const ACCESORIO = 'Parece accesorio o refacción';
 
 /** ¿Ese motivo dice que es otro artículo? Un lote o un accesorio no lo dicen. */
 export const noEsElArticulo = (motivo) => [OTRO_MODELO, OTRA_VERSION, SIN_MODELO, JUEGO].includes(motivo) || (motivo ?? '').startsWith(NO_SON);
@@ -266,6 +307,10 @@ const TIENE_CONTROL = /xbox|playstation|(?<![a-z0-9])(?:ps[1-5]|psdos2|switch|wi
 const SE_LLAMA_CONTROL = /control|mando|remot|gamepad|joystick|joy ?con|palanca|dual ?(?:sense|shock)/;
 const OTRO_CONTROL =
   /(?<![a-z0-9])(?:elite|edge|adaptive|adaptativo|power ?a|pdp|victrix|razer|8bitdo|nacon|hori|gamesir|easysmx|turtle beach|thrustmaster|hyperkin|scuf|rematch)(?![a-z0-9])/;
+
+// "Mando Sony PlayStation 5 DualSense Edge" entre las consolas; "Control y consola PS5" sí es la consola.
+const SOLO_CONTROL =
+  /^(?:(?:sony|microsoft|nintendo|original|oficial|official|genuine|nuevo|new|usado|used|\d) )*(?:control|controles|controlador|controllers?|mandos?|dual ?sense|dual ?shock|joy ?cons?)(?![a-z0-9])(?!.*\bconsol[ae]s?\b)/;
 
 /** "Apple AirTag (4 piezas)" → 4: un paquete no vale lo que uno. */
 export const piezasDe = (nombre) => /\((\d{1,2}) piezas\)/.exec(nombre)?.[1] ?? null;
@@ -335,12 +380,13 @@ export function comparador(consulta) {
     if (!esDelModelo(t) || (debeDecirlo && !SE_LLAMA_CONTROL.test(t)) || (sinOtroControl && OTRO_CONTROL.test(t))) return OTRO_MODELO;
     if (otraVersion?.test(t) || otroNumero?.test(t) || otraCapacidad(pedidas, capacidades(t))) return OTRA_VERSION;
     if (consola && esJuego(t)) return JUEGO;
+    if (consola && esDigital(t) !== esDigital(buscado)) return OTRA_VERSION;
     const limpio = sinIncluidos(titulo).trim();
-    if (REFACCION.test(limpio) && !REFACCION.test(buscado)) return 'Parece accesorio o refacción';
+    if ((consola && SOLO_CONTROL.test(t)) || (REFACCION.test(limpio) && !REFACCION.test(buscado))) return ACCESORIO;
     // "Bola para Logitech M570": es algo para ese aparato, no el aparato.
     const para = /^(.*?)\b(para|for|fits|compatible (con|with)|fur|pour)\b(.*)$/.exec(limpio);
     const mismoTipo = para && para[1].split(' ').some((p) => TIPOS.has(p) && buscado.split(' ').includes(p)); // se busca "Control Xbox One"
-    if (para && !mismoTipo && !esDelModelo(para[1]) && esDelModelo(para[4])) return 'Parece accesorio o refacción';
+    if (para && !mismoTipo && !esDelModelo(para[1]) && esDelModelo(para[4])) return ACCESORIO;
     if (LOTE.test(t) && !LOTE.test(buscado)) return LOTE_O_PAQUETE;
     return null;
   };
@@ -363,7 +409,8 @@ export function versionesDe(consulta, titulos) {
   const variante = `(?:${VARIANTES.join('|')})`;
   // "Series X/S" dice las dos: no es una versión.
   const letra = LETRAS.split('|').includes(ultima) ? '' : `|(?:${LETRAS})(?! (?:${LETRAS})(?![a-z0-9]))`;
-  const sigue = new RegExp(`(?<![a-z0-9])${ultima}[\\s-]+(?:(?:nest|modelo|model|edicion) )?(${variante}(?: ${variante})*${letra}|[2-9])(?![a-z0-9])`);
+  const digital = esConsola(consulta) ? '|digital' : ''; // "PS5 Slim Digital"
+  const sigue = new RegExp(`(?<![a-z0-9])${ultima}[\\s-]+(?:(?:nest|modelo|model|edicion|slim) )?(${variante}(?: ${variante})*${letra}${digital}|[2-9])(?![a-z0-9])`);
   const veces = new Map();
   for (const titulo of titulos) {
     const t = limpiar(titulo);
@@ -390,23 +437,98 @@ export function versionesDe(consulta, titulos) {
     .map(([clave, v]) => ({ nombre: nombre(clave, v), anuncios: v.anuncios }));
 }
 
-const VERSIONES = new Set([...VARIANTES, ...LETRAS.split('|'), 'slim', 'digital']);
+const VERSIONES = new Set([...VARIANTES, ...LETRAS.split('|'), 'slim']);
+
+// Qué es cada cosa, con una sola palabra para cada una.
+const COSAS = new Map(
+  Object.entries({
+    mouse: 'mouse mice raton ratones trackball trackman',
+    teclado: 'teclado keyboard',
+    router: 'router ruteador modem',
+    pantalla: 'pantalla monitor display tv television televisor',
+    audifonos: 'audifonos audifono auriculares headset headphones headphone earbuds diadema airpods',
+    bocina: 'bocina bocinas altavoz speaker speakers parlante',
+    camara: 'camara camera webcam',
+    control: 'control controles controller mando gamepad joy joycon',
+    computadora: 'laptop notebook computadora pc desktop macbook',
+    tablet: 'tablet ipad',
+    celular: 'celular telefono phone smartphone iphone redmi poco moto xperia',
+    reloj: 'reloj smartwatch watch',
+    impresora: 'impresora printer',
+    dock: 'dock docking base',
+    cargador: 'cargador cargadores charger',
+    bateria: 'bateria baterias battery',
+    cable: 'cable cables',
+    funda: 'funda fundas case estuche carcasa',
+    correa: 'correa correas strap',
+    mica: 'mica micas protector',
+    soporte: 'soporte stand',
+    lente: 'lente lens',
+    refaccion: 'refaccion refacciones repuesto tapa filtro placa bisel',
+  }).flatMap(([cosa, dichas]) => dichas.split(' ').map((p) => [p, cosa])),
+);
+// Si uno lo dice y el otro no, son dos cosas: "Cargador iPhone 13" no es el iPhone 13, ni "Control PS4" la consola.
+const SIN_DUDA = /consola|cargador|bateria|cable|funda|correa|mica|soporte|lente|refaccion/;
+const GALAXY = { tab: 'tablet', watch: 'reloj', fit: 'reloj', book: 'computadora' };
+
+function cosasDe(nombre) {
+  const t = limpiar(nombre);
+  if (esConsola(nombre)) return esDigital(t) ? 'consola digital' : 'consola';
+  const cosas = new Set();
+  // "Laptop con cargador" es una laptop, y "Bocina para PC", una bocina.
+  const p = t.split(/ (?:con|with|incluye) /)[0].split(' ');
+  p.forEach((palabra, i) => {
+    const cosa = palabra === 'galaxy' ? (/^buds/.test(p[i + 1]) ? 'audifonos' : (GALAXY[p[i + 1]] ?? 'celular')) : COSAS.get(palabra);
+    if (cosa && !(TIPOS.has(palabra) && /^(para|for)$/.test(p[i - 1]))) cosas.add(cosa);
+  });
+  return [...cosas].sort().join(' ');
+}
+const mismaCosa = (a, b) => a === b || ((!a || !b) && !SIN_DUDA.test(a + b));
 
 /**
  * ¿Dos nombres son el mismo artículo? Para tomar de referencia una venta propia: ante la duda, no. Al nombre más largo
  * le puede sobrar la marca o la línea ("Nighthawk R7000"), pero nada después del modelo ("Color II", "G502 Hero").
  * La app hace lo mismo sin internet (movil/src/datos/ventas.ts).
  */
-export function mismoArticulo(a, b) {
-  if (normalizar(a) === normalizar(b)) return true;
-  if (otraCapacidad(capacidades(limpiar(a)), capacidades(limpiar(b)))) return false;
+export const mismoArticulo = (a, b) => sonElMismo(paraComparar(a), paraComparar(b));
+
+/** Un nombre listo para compararlo con muchos (al importar una lista): lo tardado se hace una sola vez. */
+export const paraComparar = (nombre) => ({
+  normal: normalizar(nombre),
+  limpio: ` ${limpiar(nombre)} `,
+  cosas: cosasDe(nombre),
+  // Hasta el primer número: "JBL Flip 6 12 horas de batería" no es una batería.
+  empieza: cosasDe(/^\D*\d\S*/.exec(nombre)?.[0] ?? nombre),
+  capacidades: capacidades(limpiar(nombre)),
   // La segunda vuelta es para "SoundLink Color negro", que trae las dos cosas.
-  return [false, true].some((conColor) => mismasPalabras(analizar(a, conColor).orden, analizar(b, conColor).orden));
+  palabras: [false, true].map((conColor) => analizar(nombre, conColor).orden),
+});
+
+export const sonElMismo = (x, y) =>
+  x.normal === y.normal ||
+  (mismaCosa(x.cosas, y.cosas) && !otraCapacidad(x.capacidades, y.capacidades) && !esParaElOtro(x, y) && x.palabras.some((p, i) => mismasPalabras(p, y.palabras[i])));
+
+/**
+ * ¿Podría ser el mismo, si uno solo describe más? Sirve para preguntar, no para darlo por hecho: "Air Jordan 1 Mid" y "Tenis Nike Air
+ * Jordan 1 Mid Chicago".
+ */
+export function podriaSer(x, y) {
+  if (!mismaCosa(x.empieza, y.empieza) || otraCapacidad(x.capacidades, y.capacidades) || esParaElOtro(x, y)) return false;
+  const [corto, largo] = [x.palabras[0], y.palabras[0]].sort((a, b) => a.length - b.length);
+  if (!distingue(corto) || !corto.every((p) => largo.includes(p))) return false;
+  const sigue = largo[Math.max(...corto.map((p) => largo.lastIndexOf(p))) + 1] ?? '';
+  return !/^\d+$/.test(sigue) && !largo.some((p) => VERSIONES.has(p) && !corto.includes(p));
 }
+
+/** "Lente para Canon T7": es algo para ese aparato, no el aparato. */
+const esParaElOtro = (x, y) =>
+  (!x.cosas || x.cosas !== y.cosas) && [[x, y], [y, x]].some(([a, b]) => / (?:para|for) (\S+)/.exec(a.limpio)?.[1] === b.palabras[0][0] && !/ (?:para|for) /.test(b.limpio));
+
+const distingue = (p) => p.length > 1 || /[a-z]\d|\d[a-z]/.test(p.join(''));
 
 function mismasPalabras(x, y) {
   const [corto, largo] = x.join('').length <= y.join('').length ? [x, y] : [y, x];
-  if (corto.length < 2 && !/[a-z]\d|\d[a-z]/.test(corto.join(''))) return false;
+  if (!distingue(corto)) return false;
   let falta = corto.join('');
   for (const p of largo) {
     if (falta && falta.startsWith(p)) falta = falta.slice(p.length);

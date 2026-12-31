@@ -10,7 +10,6 @@ import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
 import { PUEDE_QUITAR_FONDO, descargarFoto, girar, quitarFondo, recortar } from '@/datos/editor';
-import { useEmparejado } from '@/datos/emparejado';
 import { prepararParaGuardar } from '@/datos/escaneo';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -24,7 +23,6 @@ export default function Editor() {
   const operacionId = Number(p.operacion);
   const fotoId = p.foto ? Number(p.foto) : null;
   const theme = useTheme();
-  const { codigo } = useEmparejado();
   const { refrescar } = useArticulos();
 
   const [historial, setHistorial] = useState<string[]>(p.uri ? [p.uri] : []);
@@ -37,7 +35,7 @@ export default function Editor() {
   useEffect(() => {
     if (fotoId == null || p.uri) return;
     let vigente = true;
-    descargarFoto(fotoId, codigo)
+    descargarFoto(fotoId)
       .then((uri) => {
         if (!vigente) return;
         setHistorial([uri]);
@@ -51,7 +49,7 @@ export default function Editor() {
     return () => {
       vigente = false;
     };
-  }, [fotoId, p.uri, codigo]);
+  }, [fotoId, p.uri]);
 
   const aplicar = async (etiqueta: string, op: (uri: string) => Promise<string>, resultaPng = png) => {
     if (!actual || ocupado) return;

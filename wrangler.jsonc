@@ -28,16 +28,20 @@
   "ai": { "binding": "AI", "remote": true },
   // FotoTemporal: fotos para Google Lens (lectura consistente desde cualquier región).
   // GuiaPokemon: arma la guía de precios del día por tandas (worker/guia-pokemon.js).
+  // Trabajos: importar listas, y cada noche el respaldo y los precios del inventario (worker/trabajos.js).
   "durable_objects": {
     "bindings": [
       { "name": "FOTOS", "class_name": "FotoTemporal" },
-      { "name": "GUIA", "class_name": "GuiaPokemon" }
+      { "name": "GUIA", "class_name": "GuiaPokemon" },
+      { "name": "TRABAJOS", "class_name": "Trabajos" }
     ]
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["FotoTemporal"] },
-    { "tag": "v2", "new_sqlite_classes": ["GuiaPokemon"] }
+    { "tag": "v2", "new_sqlite_classes": ["GuiaPokemon"] },
+    { "tag": "v3", "new_sqlite_classes": ["Trabajos"] }
   ],
-  // Hora UTC. La fuente de la guía Pokémon se actualiza cerca de las 20:00.
-  "triggers": { "crons": ["45 20 * * *"] }
+  // Hora UTC. La fuente de la guía Pokémon se actualiza cerca de las 20:00. A las 9:00 (3 a.m. en México), respaldo y precios del
+  // inventario: las consultas de eBay se renuevan a las 8:00. Si cambia, cambiar también DE_NOCHE en worker/index.js.
+  "triggers": { "crons": ["45 20 * * *", "0 9 * * *"] }
 }

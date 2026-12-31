@@ -110,16 +110,33 @@ export function Tarjeta({ children, style }: { children: ReactNode; style?: Styl
   return <View style={[styles.tarjeta, { backgroundColor: theme.superficie }, style]}>{children}</View>;
 }
 
+/** Título de una tarjeta y para qué sirve. */
+export function TituloTarjeta({ texto, ayuda }: { texto: string; ayuda: string }) {
+  return (
+    <View style={{ gap: Spacing.xs }}>
+      <ThemedText type="cuerpoFuerte" accessibilityRole="header">
+        {texto}
+      </ThemedText>
+      <ThemedText type="chico" themeColor="textoSecundario">
+        {ayuda}
+      </ThemedText>
+    </View>
+  );
+}
+
 export function Boton({
   texto,
   onPress,
   variante = 'primario',
   Icono,
+  ocupado = false,
 }: {
   texto: string;
   onPress: () => void;
   variante?: 'primario' | 'secundario';
   Icono?: LucideIcon;
+  /** Mientras se guarda no se puede volver a tocar. */
+  ocupado?: boolean;
 }) {
   const theme = useTheme();
   const primario = variante === 'primario';
@@ -129,18 +146,34 @@ export function Boton({
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={texto}
+      aria-busy={ocupado}
+      disabled={ocupado}
       onPress={onPress}
       style={({ pressed }) => [
         styles.boton,
         primario
           ? { backgroundColor: theme.primario }
           : { backgroundColor: theme.superficie, borderColor: theme.borde, borderWidth: 1 },
-        { transform: [{ scale: pressed ? 0.97 : 1 }] },
+        { opacity: ocupado ? 0.6 : 1, transform: [{ scale: pressed ? 0.97 : 1 }] },
       ]}>
       {Icono ? <Icono size={IconSize.sm} color={color} /> : null}
-      <ThemedText type="cuerpoFuerte" style={{ color }}>
+      <ThemedText type="cuerpoFuerte" style={{ color, textAlign: 'center' }}>
         {texto}
       </ThemedText>
+    </Pressable>
+  );
+}
+
+/** Botón de un solo icono para las barras de arriba. */
+export function BotonRedondo({ etiqueta, Icono, onPress }: { etiqueta: string; Icono: LucideIcon; onPress: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={etiqueta}
+      onPress={onPress}
+      style={({ pressed }) => [styles.redondo, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
+      <Icono size={IconSize.md} color={theme.texto} />
     </Pressable>
   );
 }
@@ -161,9 +194,12 @@ export function VerAnuncio() {
 /** Etiqueta del estado de un artículo. El color no es el único indicador: siempre lleva texto. */
 export function EtiquetaEstado({ estado }: { estado: Estado }) {
   const theme = useTheme();
-  const fondo = estado === 'vendido' ? theme.dinero : estado === 'publicado' ? theme.primario : theme.superficieAlta;
-  const texto =
-    estado === 'vendido' ? theme.sobreDinero : estado === 'publicado' ? theme.sobrePrimario : theme.textoSecundario;
+  const colores: Partial<Record<Estado, [fondo: string, texto: string]>> = {
+    vendido: [theme.dinero, theme.sobreDinero],
+    publicado: [theme.primario, theme.sobrePrimario],
+    apartado: [theme.destacado, theme.sobreDestacado],
+  };
+  const [fondo, texto] = colores[estado] ?? [theme.superficieAlta, theme.textoSecundario];
 
   return (
     <View style={[styles.etiqueta, { backgroundColor: fondo }]}>
@@ -227,11 +263,18 @@ const styles = StyleSheet.create({
   boton: {
     minHeight: TocableMinimo + 4,
     borderRadius: Radius.pildora,
-    paddingHorizontal: Spacing.xl,
+    paddingHorizontal: Spacing.lg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: Spacing.sm,
+  },
+  redondo: {
+    width: TocableMinimo,
+    height: TocableMinimo,
+    borderRadius: Radius.pildora,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   verAnuncio: {
     flexDirection: 'row',

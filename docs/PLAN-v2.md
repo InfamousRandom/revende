@@ -37,7 +37,7 @@ Al empezar la Fase V1 hay que actualizar `CLAUDE.md` (stack nativo, acceso por c
 
 ## Navegación propuesta
 
-Barra inferior de 5: **Inventario** (inicio), **Buscar**, **＋** (cámara), **Historial**, **Estadísticas**.
+Barra inferior de 5: **Inventario** (inicio), **Buscar**, **＋** (cámara), **Ventas** (antes Historial), **Estadísticas**.
 
 Flujo del ＋: Cámara (Identificar / Código / Lote / Cartas) → Procesando → Resultado (sugerencia,
 precios con fuente, precio máximo de compra) → "Lo compré" (precio, fecha, condición en una sola
@@ -432,3 +432,49 @@ un celular**. Lleva piezas nativas nuevas (`react-native-vision-camera` 5), así
   y no dice qué son; por eso identifica la IA y el celular solo sigue. Si la cámara se mueve mucho o hay poca textura, los recuadros se
   pierden. Un aparato cambiado por otro muy parecido puede no notarse. La primera identificación tarda unos segundos (lo instantáneo es
   la Fase 5).
+
+### Fase 4: inventario, Mis ventas, regla de precio, actualización nocturna y respaldo (2026-12-30)
+
+Hecha y probada en la computadora el 2026-12-30; en producción desde el 2026-12-31. **Falta probarla en un celular.** No necesita APK
+nuevo: llega al APK 6 como actualización (al APK 5 ya no). Primero se publicó el servidor (la migración `0007_inventario.sql` solo agrega) y
+después la app.
+
+- [x] **Estados**: por publicar, publicado, apartado y vendido, y "Descartado" solo para Pablo (Muse no lo verá). Solo entra al inventario lo
+      verificado. La lista se filtra por estado y busca por nombre, modelo o código; dice lo que costó, lo que vale hoy y de dónde sale.
+- [x] **Código único** (R-0042): se ve en la ficha, va al final de la descripción del anuncio y en el respaldo. Es el `id` de la operación.
+- [x] **Historial de cambios** de cada artículo: qué cambió, cuándo y quién (Pablo o Muse). Tabla `cambios`.
+- [x] **Precio publicado y precio real por separado.** El real lo confirma Pablo: el publicado nunca se toma como el real.
+- [x] **Corregir datos**: nombre, modelo, marca y categoría de un artículo ya guardado.
+- [x] **Mis ventas** (pestaña "Ventas", en lugar de "Historial"): lo vendido por mes con ganancia y días que tardó, y las compras. Al marcar
+      vendido pasa solo. Captura manual con 1 a 3 fotos; si es uno de los que tiene, pregunta y marca ese como vendido.
+- [x] **Importar una lista** (`/importar`, `worker/lista.js`): archivo CSV o tabla pegada, de Excel, de Muse o el respaldo de la app. Primero
+      enseña qué haría con cada renglón y solo guarda lo que quedó claro. Pregunta si se parece a algo guardado, si puede ser algo del
+      inventario, si el código no concuerda con el nombre o si no dice en cuánto se vendió. Repetir la lista no duplica.
+- [x] **Copia en el celular** (`movil/src/datos/sincronia.ts`): el inventario y las ventas se ven sin señal; solo se baja lo que cambió. Cada
+      artículo dice a qué hora se sincronizó. Guardar sin señal (en cola) es de la Fase 5.
+- [x] **Envíos repetidos**: cada registro nuevo lleva una clave única (`clave_unica`); si el celular lo manda dos veces, queda uno.
+- [x] **Regla de precio**: al publicar, el precio sale del precio medio de usados, la regla de Pablo (−5 % de fábrica, en Ajustes) y el estado del
+      artículo, y dice de dónde sale. Pablo lo aprueba o lo cambia. Sin precio medio no propone nada.
+- [x] **Cada noche, a las 3 a.m.** (`worker/trabajos.js`, Durable Object `Trabajos`): actualiza el precio medio de lo que no se ha vendido, con eBay
+      (gratis; máximo 400 nombres por noche de 5,000 consultas al día). No usa las búsquedas de Google.
+- [x] **Respaldo automático**, también cada noche y sin costo (`worker/respaldo.js`): copia de toda la base en R2, aparte de D1. Se quedan los
+      últimos 30 días y el primero de cada mes. `scripts/recuperar.mjs` la convierte en SQL que solo agrega lo que falta. Desde la app se puede
+      compartir o guardar la lista en CSV, y ese CSV se puede volver a importar sin que cambie ningún nombre.
+- [x] La pantalla de estado dice si falló el respaldo o la actualización de la noche, y cuándo, aunque simplemente no hayan corrido.
+- [x] **Dos nombres son el mismo artículo solo si son la misma cosa** (`cosasDe` en `worker/coincide.js`, igual en `movil/src/datos/ventas.ts`).
+      Antes "PS4" y "Control PS4", "iPhone 13" y "Cargador iPhone 13", o "Nintendo Switch" y un juego de Switch se tomaban por el mismo, y la
+      venta de uno salía como referencia del otro. La PlayStation 5, la Xbox One S y la Series X digitales ya son otra versión (se ofrecen para
+      elegir), y los controles sueltos ya no cuentan en el precio de su consola.
+- [x] **Lo dañado no se confunde con lo bueno** (`DANADO` en `worker/coincide.js`): al importar, "iPhone 11 negro, no prende" se guarda como "iPhone
+      11 no prende" y no sirve de referencia del que sí funciona; y en eBay, un anuncio que dice en el título "para reparar", "defectuoso" o
+      "pantalla rota" se marca y no cuenta, aunque el vendedor lo haya puesto como usado (eran 16 de 1,760; en iPad Air 2 cambiaban la mediana de $1,312
+      a $935).
+- [x] Pruebas: 428 automáticas. Con lo guardado de eBay, ninguno de 389 códigos de barras cambió de nombre, y de 4,154 anuncios cambiaron 49, todos
+      controles, ediciones digitales o dañados. Servidor local de punta a punta, tarea nocturna y web anterior. La app
+      ya instalada recibe lo mismo del servidor nuevo que del publicado (41 acciones comparadas). Vista previa en 360x740, claro y oscuro.
+- [x] **(Pablo)** Autorizar que se publique (2026-12-31).
+- [ ] **(Pablo)** Probar en el celular lo que no se puede en la computadora: el teclado al escribir, elegir un archivo, compartir la lista y
+      guardarla en el celular. Poner la regla y los porcentajes en Ajustes.
+- [ ] **(Pablo)** Traer una lista real de Muse (la pantalla de importar trae el texto para pedírsela).
+- Límites: los artículos guardados antes con un nombre equivocado no se corrigen solos ("Corregir datos"). Máximo 2,000 renglones por lista. Muse
+  todavía no cambia nada: eso llega en las Fases 6 y 7.

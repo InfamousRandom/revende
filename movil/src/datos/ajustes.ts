@@ -9,9 +9,10 @@ import { Platform } from 'react-native';
 import * as api from './api';
 import type { AjustesApi } from './api';
 import { leerCodigo } from './dispositivo';
-import { NOMBRE_CONDICION, type Condicion } from './tipos';
+import { pesos } from './formato';
+import { NOMBRE_CONDICION, type Articulo, type Condicion } from './tipos';
 
-/** De fábrica nada cambia: los porcentajes los pone Pablo. */
+/** De fábrica el estado no cambia el precio: esos porcentajes los pone Pablo. */
 const DE_FABRICA: AjustesApi = {
   porcentaje_sellado: 0,
   porcentaje_como_nuevo: 0,
@@ -19,6 +20,7 @@ const DE_FABRICA: AjustesApi = {
   porcentaje_con_detalles: 0,
   porcentaje_cargador: 0,
   porcentaje_caja: 0,
+  regla_publicar: -5,
   dias_cache: 7,
   captura_automatica: 1,
 };
@@ -126,6 +128,13 @@ export const useGuardadoDeAjustes = (): Guardado => useEstado().guardado;
 /** Cómo está el artículo de Pablo; `condicion` null = todavía no lo dice. */
 export type EstadoArticulo = { condicion: Condicion | null; cargador: boolean; caja: boolean };
 export const SIN_ESTADO: EstadoArticulo = { condicion: null, cargador: false, caja: false };
+export const comoEsta = (a: Articulo): EstadoArticulo => ({ condicion: a.condicion, cargador: a.traeCargador === true, caja: a.traeCaja === true });
+/** Para guardarlo. Al quitar "Trae caja" ya se sabe que no la trae; si nunca se marcó, sigue sin saberse. */
+export const estadoParaGuardar = (a: Articulo, e: EstadoArticulo) => ({
+  condicion: e.condicion,
+  trae_cargador: e.cargador || (a.traeCargador == null ? null : false),
+  trae_caja: e.caja || (a.traeCaja == null ? null : false),
+});
 
 export type Ajuste = {
   /** La suma: −20 y +5 dan −15. */
@@ -158,4 +167,14 @@ export function ajusteDe(e: EstadoArticulo, a: AjustesApi): Ajuste | null {
 export function aplicarAjuste(precio: number, porcentaje: number): number | null {
   const ajustado = Math.round(precio * (1 + porcentaje / 100));
   return ajustado > 0 ? ajustado : null;
+}
+
+/** En cuánto publicarlo según la regla de Pablo: el precio medio, ajustado a su estado, menos (o más) su porcentaje. En decenas. */
+export function precioParaPublicar(medio: number, e: EstadoArticulo, a: AjustesApi): { precio: number; partes: string[] } | null {
+  const ajuste = ajusteDe(e, a);
+  const conRegla = medio * (1 + (ajuste?.porcentaje ?? 0) / 100) * (1 + a.regla_publicar / 100);
+  const precio = Math.round(conRegla / 10) * 10;
+  if (precio <= 0) return null;
+  const regla = a.regla_publicar ? [`tu regla\u00a0${conSigno(a.regla_publicar)}`] : [];
+  return { precio, partes: [`Medio ${pesos(medio)}`, ...(ajuste?.partes ?? []), ...regla] };
 }

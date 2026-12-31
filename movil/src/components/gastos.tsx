@@ -4,12 +4,13 @@
  */
 import { Receipt, X } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
+import { Campo, EntradaTexto } from '@/components/formulario';
 import { CampoPesos, Hoja } from '@/components/hoja';
 import { ThemedText } from '@/components/themed-text';
 import { Boton, Tarjeta } from '@/components/ui';
-import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { IconSize, Spacing } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
 import { fechaCorta, pesos } from '@/datos/formato';
@@ -112,20 +113,9 @@ export function TarjetaGastos({ mes, titulo, onTotal }: { mes: string; titulo: s
       <Boton texto="Agregar gasto" variante="secundario" onPress={() => setAbierta(true)} />
 
       <Hoja visible={abierta} titulo="Agregar gasto" onCerrar={() => setAbierta(false)}>
-        <View style={{ gap: Spacing.xs }}>
-          <ThemedText type="chico" themeColor="textoSecundario">
-            ¿En qué?
-          </ThemedText>
-          <TextInput
-            accessibilityLabel="En qué gastaste"
-            value={concepto}
-            onChangeText={setConcepto}
-            placeholder="Ej. Gasolina"
-            placeholderTextColor={theme.textoTenue}
-            autoFocus
-            style={[styles.entrada, { color: theme.texto, borderColor: theme.borde, backgroundColor: theme.superficie }]}
-          />
-        </View>
+        <Campo etiqueta="¿En qué?">
+          <EntradaTexto etiqueta="En qué gastaste" valor={concepto} onCambio={setConcepto} placeholder="Ej. Gasolina" autoFocus />
+        </Campo>
         <CampoPesos etiqueta="¿Cuánto?" valor={monto} onCambio={setMonto} />
         {error ? (
           <ThemedText type="chico" accessibilityRole="alert" style={{ color: theme.peligro }}>
@@ -162,13 +152,5 @@ const styles = StyleSheet.create({
     height: 32,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  entrada: {
-    minHeight: TocableMinimo,
-    borderWidth: 1,
-    borderRadius: Radius.md,
-    paddingHorizontal: Spacing.md,
-    fontFamily: Fonts.regular,
-    fontSize: 16,
   },
 });

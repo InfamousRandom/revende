@@ -1,11 +1,8 @@
-// CSV sin dependencias: leer (comillas, saltos de línea dentro de comillas, BOM, separador , o ;)
+// CSV sin dependencias: leer (comillas, saltos de línea dentro de comillas, BOM, el separador que se diga)
 // y escribir (compatible con Excel en español).
 
-export function leerCsv(texto) {
-  const t = texto.replace(/^﻿/, '');
-  const primeraLinea = t.slice(0, t.search(/\r?\n|$/));
-  // Excel en español suele guardar con ";": usar el que más aparezca en el encabezado.
-  const sep = (primeraLinea.match(/;/g) || []).length > (primeraLinea.match(/,/g) || []).length ? ';' : ',';
+export function leerCsv(texto, sep) {
+  const t = texto.replace(/^\uFEFF/, '');
   const filas = [];
   let fila = [];
   let celda = '';
@@ -18,8 +15,11 @@ export function leerCsv(texto) {
         i++;
       } else if (c === '"') entreComillas = false;
       else celda += c;
-    } else if (c === '"') entreComillas = true;
-    else if (c === sep) {
+    } else if (c === '"' && !celda.trim()) {
+      // Solo al principio de la celda: en «Monitor 24" LG» son pulgadas.
+      entreComillas = true;
+      celda = '';
+    } else if (c === sep) {
       fila.push(celda);
       celda = '';
     } else if (c === '\n' || c === '\r') {

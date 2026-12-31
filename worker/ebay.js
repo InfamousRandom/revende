@@ -2,18 +2,18 @@
 // Con el contexto de comprador en México, eBay convierte el precio a pesos (y conserva el original
 // en dólares) y traduce los títulos. Son precios que piden, no ventas cerradas. No gasta SerpApi.
 // La licencia de eBay pide que lo que se muestra no tenga más de 6 horas y que, si es más viejo, se diga
-// cuánto: los anuncios se guardan 6 horas y el precio medio aparte, con su fecha.
+// cuánto: los anuncios se guardan 6 horas y el precio medio aparte (tabla `precios_medios`), con su fecha.
 // También da los anuncios de un código de barras, para saber qué artículo es (anunciosDeCodigo).
-import { DIAS_MAXIMO, leerAjustes } from './ajustes.js';
+import { leerAjustes } from './ajustes.js';
 import { anotar } from './anotar.js';
-import { comparador, esConsola, modelosEn, OTRA_VERSION, sinIncluidos, versionesDe } from './coincide.js';
+import { comparador, DANADO, esConsola, modelosEn, OTRA_VERSION, sinIncluidos, versionesDe } from './coincide.js';
 import { leerVotantes, tipicos, votantesDe } from './nombre-comun.js';
 import { json, normalizar } from './util.js';
 
 const API = 'https://api.ebay.com';
 export const CACHE_SEGUNDOS = 6 * 60 * 60;
-const DIA = 24 * 60 * 60;
-const VERSION = 'v9';
+const DIA = 24 * 60 * 60 * 1000;
+const VERSION = 'v10';
 const ANUNCIOS = 100; // con 40 la mediana cambiaba demasiado de una búsqueda a otra
 const PARA_PIEZAS = '7000'; // condición "para piezas o no funciona"; eBay la cuenta como usado
 const CATEGORIA_LIBROS = '267';
@@ -143,10 +143,33 @@ export async function ebay(env, url) {
   if (respuesta) return json(respuesta);
 
   // eBay no contestó: sirve el precio medio guardado, si no es más viejo de lo que Pablo eligió.
-  const medio = await env.CACHE?.get(claveMedio(q), 'json');
-  const { dias_cache } = await leerAjustes(env);
-  if (medio && Date.now() - Date.parse(medio.fecha) <= dias_cache * DIA * 1000) return json({ ok: true, consulta: q, ...medio, ofertas: [], guardado: true });
+  const medio = (await mediosGuardados(env, [q])).get(normalizar(q));
+  if (medio) return json({ ok: true, consulta: q, ...medio, ofertas: [], guardado: true });
   return json({ ok: false, error: 'eBay no respondió. Intenta de nuevo.' }, 502);
+}
+
+/** Los precios medios guardados de esos nombres que no son más viejos de lo que Pablo eligió: nombre normalizado → medio con su fecha. */
+export async function mediosGuardados(env, nombres) {
+  if (!env.DB || !nombres.length) return new Map();
+  const { dias_cache } = await leerAjustes(env);
+  const { results } = await env.DB.prepare('SELECT consulta, fecha, datos FROM precios_medios WHERE fecha >= ? AND consulta IN (SELECT value FROM json_each(?))')
+    .bind(new Date(Date.now() - dias_cache * DIA).toISOString(), JSON.stringify(nombres.map(normalizar)))
+    .all();
+  return new Map(results.map((r) => [r.consulta, { ...JSON.parse(r.datos), fecha: r.fecha }]));
+}
+
+const guardarMedio = (env, q, { fecha, ...datos }) =>
+  env.DB?.prepare('INSERT INTO precios_medios (consulta, fecha, datos) VALUES (?, ?, ?) ON CONFLICT (consulta) DO UPDATE SET fecha = excluded.fecha, datos = excluded.datos')
+    .bind(normalizar(q), fecha, JSON.stringify(datos))
+    .run();
+
+/** Para la tarea nocturna: pregunta el precio medio de un artículo y lo guarda. false si eBay no contestó. */
+export async function actualizarMedio(env, q, codigo) {
+  const upc = upcDe(codigo);
+  const porCodigo = upc ? await preguntar(env, q, upc) : null;
+  const r = porCodigo?.medio.cuentan >= MINIMO_CODIGO ? porCodigo : await preguntar(env, q);
+  if (r?.medio.rango) await guardarMedio(env, q, r.medio);
+  return Boolean(r);
 }
 
 /**
@@ -165,14 +188,21 @@ export async function modelosDelNumero(env, marca, numero) {
   return [...veces].filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([m]) => m.toUpperCase());
 }
 
-const claveMedio = (q) => `ebay-medio:${VERSION}:${normalizar(q)}`;
-
 /** Publicaciones de usados para esa búsqueda (o ese UPC), con memoria de 6 h; null si eBay no respondió. */
 export async function consultar(env, q, upc = null) {
   const clave = `ebay:${VERSION}:${upc ? `upc${upc}:` : ''}${normalizar(q)}`;
   const guardado = await env.CACHE?.get(clave, 'json');
   if (guardado) return { ...guardado, cache: true };
 
+  const r = await preguntar(env, q, upc);
+  if (!r) return null;
+  const respuesta = { ok: true, consulta: q, ...r.medio, porCodigo: Boolean(upc), ofertas: r.ofertas };
+  if (r.ofertas.length) await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: CACHE_SEGUNDOS });
+  if (r.medio.rango) await guardarMedio(env, q, r.medio);
+  return { ...respuesta, cache: false };
+}
+
+async function preguntar(env, q, upc = null) {
   const d = await buscarEnEbay(env, {
     ...(upc ? { gtin: upc } : { q }),
     ...(!upc && esConsola(q) ? { category_ids: CATEGORIA_CONSOLAS } : {}),
@@ -193,16 +223,14 @@ export async function consultar(env, q, upc = null) {
     fuente: 'eBay: publicaciones activas de usados con envío a México (precio que piden, convertido por eBay)',
     fecha: new Date().toISOString(),
   };
-  const respuesta = { ok: true, consulta: q, ...medio, porCodigo: Boolean(upc), ofertas };
-  if (ofertas.length) await env.CACHE?.put(clave, JSON.stringify(respuesta), { expirationTtl: CACHE_SEGUNDOS });
-  if (rango) await env.CACHE?.put(claveMedio(q), JSON.stringify(medio), { expirationTtl: DIAS_MAXIMO * DIA });
-  return { ...respuesta, cache: false };
+  return { medio, ofertas };
 }
 
 /** Ordena los anuncios, marca (no quita) los que no son el artículo o traen un precio raro y saca la mediana de los demás. */
 export function evaluar(anuncios, q) {
   const comparar = comparador(q);
   const consulta = ` ${normalizar(q)} `;
+  const buscaDanado = DANADO.test(q);
   const accesorios = ACCESORIOS.map((a) => ` ${a} `).filter((a) => !consulta.includes(a));
   const ofertas = [];
   for (const i of anuncios) {
@@ -213,6 +241,7 @@ export function evaluar(anuncios, q) {
     const categorias = i.categories || [];
     let aviso;
     if (i.conditionId === PARA_PIEZAS) aviso = 'Para piezas o no funciona';
+    else if (!buscaDanado && DANADO.test(titulo)) aviso = 'Está dañado o es para piezas';
     else if (categorias.some((c) => c.categoryId === CATEGORIA_LIBROS)) aviso = 'Es un libro';
     else aviso = comparar(titulo) ?? undefined;
     if (!aviso) {

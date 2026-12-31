@@ -29,6 +29,8 @@ export type Resultado = {
   /** Nombre completo del catálogo cuando se supo por código o etiqueta; null si es el mismo. */
   nombreLargo: string | null;
   marca: string | null;
+  /** Código de barras leído. */
+  codigo: string | null;
   /** Categoría según Mercado Libre, para sugerirla al registrar. */
   categoria: string | null;
   lanzamiento: number | null;
@@ -80,6 +82,7 @@ export function completarResultado(r: Resultado): Resultado {
   return {
     ...r,
     nombreLargo: r.nombreLargo ?? null,
+    codigo: r.codigo ?? null,
     // Los guardados antes no traían cuántos cuentan ni cuándo se consultó.
     ebay: r.ebay ? { ...r.ebay, cuentan: r.ebay.cuentan ?? r.ebay.ofertas.filter((o) => !o.aviso).length, fecha: r.ebay.fecha ?? '' } : null,
     verificado: r.verificado !== undefined ? r.verificado : porFoto ? null : r.origen === 'codigo' || r.origen === 'etiqueta' ? r.origen : 'confirmado',
@@ -300,7 +303,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
   // aparatos: se buscan hasta que Pablo elija cuál es. Así tampoco se gasta una búsqueda.
   if (!verificado && (familia || sinModelo)) {
     return {
-      nombre, nombreLargo, marca, categoria: null, lanzamiento: null, origen, verificado, segunIa, familia, sinModelo, sinPrecios: true, opciones, otrosObjetos,
+      nombre, nombreLargo, marca, codigo, categoria: null, lanzamiento: null, origen, verificado, segunIa, familia, sinModelo, sinPrecios: true, opciones, otrosObjetos,
       alternativas: [], nuevos: null, usados: null, mercadoLibre: null, lens, tusVentas: null, producto: null, capturas: [], historial: [], ebay: null, foto, avisos,
     };
   }
@@ -331,6 +334,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     nombre,
     nombreLargo,
     marca: principal?.marca ?? marca,
+    codigo,
     categoria: catalogo?.categoria ?? null,
     // Si el principal no trae año, el de otra variante del mismo producto (mismo nombre completo).
     lanzamiento: principal?.lanzamiento ?? catalogo?.productos.find((p) => p.completo && p.lanzamiento)?.lanzamiento ?? null,
@@ -371,6 +375,7 @@ export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) =>
     nombre: entrada.tipo === 'texto' ? entrada.consulta : r.nombre,
     nombreLargo: null,
     marca: r.marca,
+    codigo: entrada.tipo === 'codigo' ? entrada.codigo : null,
     categoria: r.categoria,
     lanzamiento: r.lanzamiento ?? null,
     origen: 'ejemplo',

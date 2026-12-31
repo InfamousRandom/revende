@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { FlaskConical, KeyRound } from 'lucide-react-native';
 import { useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
@@ -32,7 +32,7 @@ export default function Emparejar() {
 
   return (
     <SafeAreaView style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.centro}>
+      <KeyboardAvoidingView behavior="padding" style={styles.centro}>
         <Image source={require('@/assets/images/logo-revende.png')} style={styles.logo} accessibilityLabel="Logo de Revende" />
         <ThemedText type="titulo" accessibilityRole="header" style={styles.texto}>
           Empareja este celular

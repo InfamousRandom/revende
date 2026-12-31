@@ -8,14 +8,14 @@ import { ThemedText } from '@/components/themed-text';
 import { IconSize, Spacing, TocableMinimo } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
-type Seccion = { name: string; href: '/' | '/buscar' | '/historial' | '/estadisticas'; etiqueta: string; Icono: LucideIcon };
+type Seccion = { name: string; href: '/' | '/buscar' | '/ventas' | '/estadisticas'; etiqueta: string; Icono: LucideIcon };
 
 const IZQUIERDA: Seccion[] = [
   { name: 'inventario', href: '/', etiqueta: 'Inventario', Icono: Package },
   { name: 'buscar', href: '/buscar', etiqueta: 'Buscar', Icono: Search },
 ];
 const DERECHA: Seccion[] = [
-  { name: 'historial', href: '/historial', etiqueta: 'Historial', Icono: ReceiptText },
+  { name: 'ventas', href: '/ventas', etiqueta: 'Ventas', Icono: ReceiptText },
   { name: 'estadisticas', href: '/estadisticas', etiqueta: 'Estadísticas', Icono: ChartColumn },
 ];
 

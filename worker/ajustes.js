@@ -10,6 +10,8 @@ const AJUSTES = {
   porcentaje_con_detalles: porcentaje,
   porcentaje_cargador: porcentaje,
   porcentaje_caja: porcentaje,
+  /** Cuánto sube o baja el precio al que propone publicar, contra el precio medio de usados. */
+  regla_publicar: { defecto: -5, min: -50, max: 50 },
   /** Días que sirve un precio medio guardado cuando eBay no contesta. */
   dias_cache: { defecto: 7, min: 1, max: 30 },
   /** Cámara en vivo: 1 = toma la foto sola, 0 = solo con el botón. */

@@ -81,7 +81,10 @@ function Rutas() {
         <Stack.Screen name="en-vivo" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
         <Stack.Screen name="resultado" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="articulo/[id]" />
+        <Stack.Screen name="corregir/[id]" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
         <Stack.Screen name="registrar" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="nueva-venta" options={{ presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="importar" />
         <Stack.Screen name="editor" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="lote" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="cartas" options={{ presentation: 'fullScreenModal' }} />
