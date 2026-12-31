@@ -438,7 +438,9 @@ las actualizaciones nuevas ya no llegan al APK 5.
     foto, y la búsqueda normal lo avisa en el resultado. Los dos lectores salen en la pantalla de estado.
   - Si leer la imagen llegara a cerrar la app (ahí no hay error que atrapar), queda una marca y la siguiente vez abre sin recuadros y dice
     por qué en la pantalla de estado (`vivo/cierre.ts`).
-- [ ] **APK 7**, con la misma regla que publicó Expo para que los lectores de Google arranquen.
+  - Publicado el 2026-12-31 en el servidor y como actualización para el APK 6.
+- [ ] **APK 7**: `plugins/con-mlkit.js` conserva las piezas de los lectores de Google (la misma regla que publicó Expo) y
+      `plugins/con-arm64.js` lo compila solo para celulares de 64 bits, como el de Pablo. Las actualizaciones nuevas ya no llegan al APK 6.
 - Pruebas: 4 aparatos con la IA real en una foto; 8 con IA simulada (recuadros a 5 px o menos); 360x640 y 375x812; claro y oscuro.
 - [x] Revisión antes del APK: Lote con correcciones, paquete de Android exportado, `npm run build` y `wrangler deploy --dry-run` bien.
       Avisos de seguridad de npm: 30, los mismos que antes de la cámara; en la app solo entra `semver` y no recibe texto de afuera.

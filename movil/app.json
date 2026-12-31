@@ -52,6 +52,7 @@
         }
       ],
       "./plugins/con-mlkit.js",
+      "./plugins/con-arm64.js",
       "expo-sharing",
       [
         "expo-speech-recognition",
