@@ -35,7 +35,7 @@ Plan: `docs/PLAN-v2.md`. Análisis de referencia: `docs/analisis-sellraze.md`.
 - Actualizaciones sin recompilar (EAS Update, canal `apk`, desde el APK de 2026-10-20): cambios de
   pantallas y lógica se publican con `npm run actualizar -- "qué cambió"` (desde `movil/`; siempre
   apunta al Worker de producción). La app avisa "Versión nueva lista". Un paquete nuevo con código
-  nativo sí requiere APK nuevo (`runtimeVersion` con política `fingerprint`). Publicar una
+  nativo sí requiere APK nuevo (`runtimeVersion` con política `fingerprint`). Desde el 2027-01-01 llegan solo al APK 8. Publicar una
   actualización llega al celular de Pablo: preguntar antes, igual que un push.
 - Comandos de la app (desde `movil/`): `npx expo start --web` (vista previa), `npx tsc --noEmit` y
   `npx eslint src` antes de dar algo por terminado. `movil/.env.local` (ignorado) puede apuntar

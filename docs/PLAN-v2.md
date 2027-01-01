@@ -481,7 +481,7 @@ las actualizaciones nuevas ya no llegan al APK 5.
       voltearla; los dos lados se juntan. Si solo se vio por atrás, dice que el precio es "si es la normal".
 - [x] Al tocarla: confirmar, elegir versión, corregir y registrar la compra. Un precio dudoso se marca y no se suma al total.
 - [x] Medido con 27 fotos simuladas: Pokémon, número correcto en 49 a 51 de 54 cartas y ninguna tomada por otra; reversos, 23 de 26. De 1.5 a 3 s.
-- [x] No cambia nada nativo, pero sale junto con lo demás en el APK 8.
+- [x] No cambia nada nativo, pero sale con lo demás en el APK 8.
 - [ ] **(Pablo)** Probar con cartas y tarjetas reales, sobre todo con brillo y fundas.
 
 ### Fase 4: inventario, Mis ventas, regla de precio, actualización nocturna y respaldo (2026-12-30)
@@ -533,7 +533,8 @@ después la app.
 ### Fases 5 a 8 y diseño (2027-01-01)
 
 Pedido de Pablo: terminar todo lo que falta y probarlo al final; que la app no se sienta saturada, sea práctica, atractiva y rápida, sin cosas
-repetidas. Hecho y probado en la computadora. **Sin publicar.** Necesita APK nuevo (el 8), por las notificaciones y el menú de compartir.
+repetidas. Hecho y probado en la computadora. Servidor en producción desde el 2027-01-01. La app necesita el APK 8, por las notificaciones y el
+menú de compartir: las actualizaciones nuevas ya no llegan al 7. Armado el 2027-01-01 (versión 8, 56 MB). **Falta probarla en el celular.**
 
 #### Diseño y rapidez
 
