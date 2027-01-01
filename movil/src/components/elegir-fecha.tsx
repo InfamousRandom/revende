@@ -1,5 +1,5 @@
 /** Fecha en uno o dos toques: hoy, ayer o en el calendario. No deja elegir días que todavía no llegan. */
-import { ChevronLeft, ChevronRight } from 'lucide-react-native';
+import { ChevronLeft, ChevronRight } from '@/components/iconos';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 

@@ -1,6 +1,6 @@
 /** Unas cuantas fotos que todavía no se guardan: se agregan de la cámara o la galería y se quitan con la ✕. */
 import { Image } from 'expo-image';
-import { Camera, ImagePlus, Images, X } from 'lucide-react-native';
+import { Camera, ImagePlus, Images, X } from '@/components/iconos';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 

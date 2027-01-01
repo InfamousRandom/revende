@@ -1,4 +1,4 @@
-import { CircleCheck, CircleDashed, Hourglass, KeyRound, TriangleAlert, type LucideIcon } from 'lucide-react-native';
+import { CircleCheck, CircleDashed, Hourglass, KeyRound, TriangleAlert, type LucideIcon } from '@/components/iconos';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from 'react-native';
 

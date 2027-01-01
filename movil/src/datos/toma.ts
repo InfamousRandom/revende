@@ -1,5 +1,6 @@
 /**
- * Lo que se ve en la cámara en vivo: qué es cada objeto, si está verificado y su precio medio.
+ * Lo que se ve en la cámara en vivo: qué es cada objeto, si está verificado y su precio medio. Se busca una cosa a la vez:
+ * aparatos, cartas Pokémon (el precio sale de la guía del celular) o tarjetas deportivas (de eBay).
  * Cada foto es una sola consulta a la IA; el código y la etiqueta se leen en el celular. Aquí nunca se usa
  * Google (SerpApi): el precio medio sale de eBay, que no gasta búsquedas.
  * Vive en memoria mientras la app está abierta.
@@ -16,12 +17,35 @@ import { conCorreccion, opcionesDe, reconocerUnaVez, recordarModelo, verificarCo
 import { abrirFoto, borrarFoto, codigoEnFoto, copiar, leerEtiqueta, recortar } from './escaneo';
 import { mismaMarca, modelosEnEtiqueta, traeContrasena } from './etiqueta';
 import { normal } from './formato';
+import { nombreDeTarjeta } from './deportivas';
+import { cartasExactas, cartaSinSenal, guiaLista, numeroDeCerca } from './guia-pokemon';
+import type { CartaPokemon } from './pokemon';
+import {
+  cartaViva,
+  deportivaViva,
+  faltaDe,
+  juntarLados,
+  llaveDePrecio,
+  mejorCarta,
+  mismaCarta,
+  mismaDeportiva,
+  seCompletan,
+  type CartaViva,
+  valorDeCarta,
+  valorDeDeportiva,
+  type DeportivaViva,
+  type TipoVivo,
+  type Valor,
+} from './tarjetas-vivo';
 import type { VerificadoPor } from './tipos';
 import { mismoModelo } from './ventas';
 
 /** Un objeto de la toma. Su lugar está en los pixeles de la escena; `ancho` 0 = sin recuadro. */
 export type Objeto = Lugar & {
   id: number;
+  tipo: TipoVivo;
+  carta: CartaViva | null;
+  deportiva: DeportivaViva | null;
   nombre: string;
   /** Nombre completo del catálogo, si se leyó su código o su etiqueta. */
   nombreLargo: string | null;
@@ -47,6 +71,8 @@ export type Objeto = Lugar & {
 };
 
 type Toma = {
+  /** Qué se está buscando. Lo de los otros tipos se conserva, pero no se ve. */
+  tipo: TipoVivo;
   objetos: Objeto[];
   /** La toma que se está viendo: el número de su primera foto, o 0 si aún no hay. */
   escena: number;
@@ -64,7 +90,7 @@ export type Salida = {
 const MAX_REFERENCIAS = 6; // las mismas que recuerda el motor
 const MAX_OBJETOS = 40;
 
-let toma: Toma = { objetos: [], escena: 0, fotosHoy: null };
+let toma: Toma = { tipo: 'aparatos', objetos: [], escena: 0, fotosHoy: null };
 let referencias: Referencia[] = [];
 let ultimoId = 0;
 let ultimaFoto = 0;
@@ -95,11 +121,28 @@ export function cambiarObjeto(id: number, cambios: Partial<Objeto>) {
 /** ¿Está en la toma que se ve ahora? Los demás quedan en la lista, pero no cuentan para el total. */
 export const enLaToma = (o: Objeto, escena: number) => !o.seFue && o.escena === escena;
 
+export const tipoActual = () => toma.tipo;
+
+/** Cuánto vale, según lo que sea; null si no hay datos. */
+export function valorDe(o: Objeto): Valor | null {
+  if (o.carta) return valorDeCarta(o.carta);
+  if (o.deportiva) return valorDeDeportiva(o.deportiva, o.verificado !== null);
+  const r = o.ebay?.rango;
+  return r ? { medio: r.mediana, min: r.min, max: r.max, nota: `${o.ebay!.cuentan} anuncios`, dudoso: false } : null;
+}
+
+/** Con qué nombre se guarda en el inventario: de una tarjeta, todo lo que la distingue de otra. */
+export function nombreCompleto(o: Objeto): string {
+  if (o.deportiva) return nombreDeTarjeta(o.deportiva.tarjeta);
+  const c = o.carta?.elegida;
+  return c ? [c.nombre, c.numero, c.expansion ? `(${c.expansion})` : null, c.precios.length > 1 ? o.carta!.variante : null].filter(Boolean).join(' ') : o.nombre;
+}
+
 export const numeroDeFoto = () => ++ultimaFoto;
 export const referenciasGuardadas = () => referencias;
 
 /** Lo que el motor tiene que seguir. Van primero los de la toma actual, por si no caben todos. */
-export function marcasDe({ objetos, escena }: Toma): Marca[] {
+export function marcasDe({ objetos, escena }: Pick<Toma, 'objetos' | 'escena'>): Marca[] {
   return objetos
     .filter((o) => !o.seFue && o.ancho > 0)
     .sort((a, b) => Number(b.escena === escena) - Number(a.escena === escena))
@@ -117,7 +160,18 @@ export function quitarObjeto(id: number) {
 
 export function vaciarToma() {
   referencias = [];
-  cambiar({ objetos: [], escena: 0 });
+  cambiar({ objetos: toma.objetos.filter((o) => o.tipo !== toma.tipo), escena: 0 });
+}
+
+/** Buscar otra cosa con la misma cámara. Regresa las fotos que la cámara debe olvidar: lo que se ve hay que mirarlo otra vez. */
+export function cambiarTipo(tipo: TipoVivo): number[] {
+  if (tipo === toma.tipo) return [];
+  const fotos = referencias.map((r) => r.foto);
+  referencias = [];
+  cambiar({ tipo, escena: 0 });
+  // Los precios de Pokémon salen de la guía: que ya esté cuando se lea la primera carta.
+  if (tipo === 'pokemon') void guiaLista();
+  return fotos;
 }
 
 export async function leerFotosDeHoy() {
@@ -141,6 +195,15 @@ async function atenderPrecios() {
   for (let id = porBuscar.shift(); id !== undefined; id = porBuscar.shift()) {
     const o = leer(id);
     if (!o) continue;
+    if (o.deportiva) {
+      const pedido = llaveDePrecio(o.deportiva.tarjeta);
+      const p = await api.preciosDeportiva(o.deportiva.tarjeta);
+      const ahora = leer(id)?.deportiva;
+      // Si mientras tanto cambió la tarjeta, ese precio ya no es el suyo.
+      if (!ahora || llaveDePrecio(ahora.tarjeta) !== pedido) continue;
+      cambiarObjeto(id, p.ok ? { precio: 'listo', deportiva: { ...ahora, precios: p.datos } } : { precio: 'sin-respuesta' });
+      continue;
+    }
     const r = await api.buscarEbay(o.nombre, o.codigo);
     // Si mientras tanto se corrigió el modelo, este precio ya no es el suyo.
     if (leer(id)?.nombre !== o.nombre) continue;
@@ -149,7 +212,13 @@ async function atenderPrecios() {
   buscadores--;
 }
 
-export const reintentarPrecio = (id: number) => buscarPrecio(id);
+export async function reintentarPrecio(id: number) {
+  const carta = leer(id)?.carta;
+  if (!carta) return buscarPrecio(id);
+  cambiarObjeto(id, { precio: 'buscando' });
+  const hayGuia = await guiaLista();
+  if (leer(id)?.carta === carta) cambiarObjeto(id, deCarta(leerCarta(carta.nombre, carta.numero), hayGuia));
+}
 
 // ---------- Saber qué es
 
@@ -163,6 +232,105 @@ function ponerModelo(id: number, cambios: Pick<Objeto, 'nombre' | 'verificado'> 
 }
 
 const marcaSiCoincide = (marca: string | null, nombre: string) => (marca && nombre.toLowerCase().includes(marca.toLowerCase()) ? marca : null);
+
+// ---------- Cartas Pokémon
+
+const leerCarta = (nombre: string, numero: string) => {
+  const { hallada, cambio } = cartasExactas(nombre, numero);
+  return cartaViva({ nombre, numero }, hallada, cambio);
+};
+
+const deCarta = (carta: CartaViva, hayGuia = true): Pick<Objeto, 'carta' | 'nombre' | 'precio'> => ({
+  carta,
+  nombre: carta.elegida ? `${carta.elegida.nombre} ${carta.elegida.numero}` : `${carta.nombre} ${carta.numero}`.trim(),
+  precio: carta.elegida ? 'listo' : hayGuia ? 'sin-modelo' : 'sin-respuesta',
+});
+
+const comoSeLeyo = (c: { nombre: string; numero: string }) => `${c.nombre} ${c.numero}`.trim();
+/** Pablo ya la corrigió, y la IA vuelve a leer lo mismo que leyó mal. */
+const yaCorregida = (o: Objeto, leido: string) => o.verificado !== null && o.segunIa === leido;
+
+/** Pone una carta en la toma; si ya estaba en ese lugar solo se actualiza. */
+function ponerCarta(carta: CartaViva, lugar: Lugar, pareja: number | null, hayGuia: boolean): number {
+  const antes = pareja === null ? undefined : leer(pareja);
+  if (antes?.carta && (yaCorregida(antes, comoSeLeyo(carta)) || mismaCarta(antes.carta, carta))) {
+    const mejor = antes.verificado ? antes.carta : mejorCarta(antes.carta, carta);
+    cambiarObjeto(antes.id, { ...lugar, ...(mejor === antes.carta ? {} : deCarta(mejor, hayGuia)) });
+    return antes.id;
+  }
+  if (antes) cambiarObjeto(antes.id, { seFue: true });
+  return agregar({ ...deCarta(carta, hayGuia), ...lugar, verificado: null, segunIa: comoSeLeyo(carta) });
+}
+
+/** Pablo dice cuál es la carta. */
+export function elegirCarta(id: number, elegida: CartaPokemon) {
+  const carta = leer(id)?.carta;
+  if (!carta) return;
+  const variante = elegida.precios.some((p) => p.variante === carta.variante) ? carta.variante : null;
+  cambiarObjeto(id, {
+    ...deCarta({ ...carta, nombre: elegida.nombre.replace(/ ?[([].*$/, ''), numero: elegida.numero, elegida, variante, cambio: cartasExactas('', '').cambio }),
+    verificado: 'confirmado',
+  });
+}
+
+/** Pablo escribió el nombre y el número. false si en la guía no hay ninguna así. */
+export function corregirCarta(id: number, nombre: string, numero: string): boolean {
+  const carta = leerCarta(nombre, numero);
+  if (!carta.opciones.length) return false;
+  cambiarObjeto(id, { ...deCarta(carta), verificado: carta.elegida ? 'confirmado' : null });
+  return true;
+}
+
+export function elegirVariante(id: number, variante: string | null) {
+  const carta = leer(id)?.carta;
+  if (carta) cambiarObjeto(id, { carta: { ...carta, variante } });
+}
+
+// ---------- Tarjetas deportivas
+
+const nombreDeportiva = ({ tarjeta: t }: DeportivaViva) => [t.jugador, t.anio, t.coleccion, t.numero ? `#${t.numero}` : ''].filter(Boolean).join(' ');
+
+function actualizarDeportiva(id: number, deportiva: DeportivaViva, cambios: Partial<Objeto> = {}) {
+  const falta = faltaDe(deportiva);
+  cambiarObjeto(id, { ...cambios, deportiva, nombre: nombreDeportiva(deportiva) });
+  if (falta) cambiarObjeto(id, { precio: 'sin-modelo' });
+  else if (deportiva.precios) cambiarObjeto(id, { precio: 'listo' });
+  else buscarPrecio(id);
+}
+
+/** Pone una tarjeta en la toma. Si es el otro lado de una que ya estaba, se juntan aunque la hayan movido. */
+function ponerDeportiva(vista: DeportivaViva, lugar: Lugar, pareja: number | null, enUso: Set<number>, seFueron: number[]): number {
+  let antes = pareja === null ? undefined : leer(pareja);
+  if (antes?.deportiva && !yaCorregida(antes, nombreDeportiva(vista)) && !mismaDeportiva(antes.deportiva, vista)) {
+    cambiarObjeto(antes.id, { seFue: true });
+    antes = undefined;
+  }
+  if (!antes) {
+    const posibles = toma.objetos.filter((o) => o.deportiva && !enUso.has(o.id) && (!o.seFue || seFueron.includes(o.id)) && seCompletan(o.deportiva, vista));
+    if (posibles.length === 1) antes = posibles[0];
+  }
+  if (!antes?.deportiva) {
+    const id = agregar({ nombre: '', deportiva: vista, ...lugar, verificado: null, precio: 'sin-modelo', segunIa: nombreDeportiva(vista) });
+    actualizarDeportiva(id, vista);
+    return id;
+  }
+  // Lo que Pablo ya confirmó no se cambia.
+  const junta = antes.verificado ? { ...antes.deportiva, frente: antes.deportiva.frente || vista.frente } : juntarLados(antes.deportiva, vista);
+  const seguia = antes.precio === 'buscando' && llaveDePrecio(junta.tarjeta) === llaveDePrecio(antes.deportiva.tarjeta);
+  if (seguia) cambiarObjeto(antes.id, { ...lugar, seFue: false, deportiva: junta, nombre: nombreDeportiva(junta) });
+  else actualizarDeportiva(antes.id, junta, { ...lugar, seFue: false });
+  return antes.id;
+}
+
+/** Pablo eligió la versión o la calificación, confirmó la tarjeta o corrigió sus datos en la otra pantalla. */
+export function corregirDeportiva(id: number, tarjeta: api.TarjetaDeportiva, verificada: boolean, precios?: api.PreciosDeportiva) {
+  const antes = leer(id)?.deportiva;
+  if (!antes) return;
+  const misma = llaveDePrecio(antes.tarjeta) === llaveDePrecio(tarjeta);
+  // Ya dijo cuánto sacó, o que está suelta.
+  const enFunda = antes.enFunda && Boolean(tarjeta.nota);
+  actualizarDeportiva(id, { ...antes, tarjeta, enFunda, precios: precios ?? (misma ? antes.precios : null) }, { verificado: verificada ? 'confirmado' : null });
+}
 
 /** Pablo dice cuál es. Si corrige a la IA, se recuerda para la próxima. */
 export function elegirModelo(id: number, nombre: string) {
@@ -198,6 +366,9 @@ function agregar(datos: Pick<Objeto, 'nombre' | 'verificado' | 'precio'> & Parti
   const id = ++ultimoId;
   const nuevo: Objeto = {
     id,
+    tipo: toma.tipo,
+    carta: null,
+    deportiva: null,
     foto: 0,
     escena: toma.escena,
     x: 0,
@@ -281,11 +452,61 @@ async function prepararParaIa(uri: string) {
   return { foto, paraIa: await copiar(foto, Math.min(1024, Math.round(foto.width / 1.4))) };
 }
 
+/** Lo que se vio en la foto. `nombre` es con lo que se reconoce que es lo mismo de antes. */
+type Visto = { recuadro: api.ObjetoReconocido['recuadro']; nombre: string } & (
+  | { tipo: 'aparatos'; aparato: ReturnType<typeof conCorreccion> }
+  | { tipo: 'pokemon'; carta: CartaViva }
+  | { tipo: 'deportivas'; deportiva: DeportivaViva }
+);
+type Mirada = api.Respuesta<{ vistos: Visto[]; uso: api.ReconocimientoApi['uso']; hayGuia: boolean }>;
+
+/** Le pregunta a la IA por lo que se está buscando: una sola consulta por foto. */
+async function mirar(tipo: TipoVivo, uri: string, paraIa: string): Promise<Mirada> {
+  if (tipo === 'pokemon') {
+    const [r, hayGuia] = await Promise.all([api.leerCartasEnVivo(paraIa), guiaLista()]);
+    if (!r.ok) return r;
+    const vistos = r.datos.cartas.map(({ nombre, numero, total, recuadro }): Visto => {
+      return { tipo, recuadro, nombre, carta: leerCarta(nombre, numero && total ? `${numero}/${total}` : numero) };
+    });
+    return { ok: true, datos: { vistos, uso: r.datos.uso, hayGuia } };
+  }
+  if (tipo === 'deportivas') {
+    const r = await api.leerDeportivasEnVivo(paraIa);
+    if (!r.ok) return r;
+    const vistos = r.datos.tarjetas.map((t): Visto => ({ tipo, recuadro: t.recuadro, nombre: normal(t.jugador), deportiva: deportivaViva(t) }));
+    return { ok: true, datos: { vistos, uso: r.datos.uso, hayGuia: true } };
+  }
+  const r = await reconocerUnaVez([uri], [paraIa], true);
+  if (!r.ok) return r;
+  const vistos = r.datos.objetos.map((o): Visto => {
+    const aparato = conCorreccion(o);
+    return { tipo, recuadro: o.recuadro, nombre: aparato.nombre, aparato };
+  });
+  return { ok: true, datos: { vistos, uso: r.datos.uso, hayGuia: true } };
+}
+
+const conQueSeReconoce = (o: Objeto) => ({ ...o, nombre: o.carta?.nombre ?? (o.deportiva ? normal(o.deportiva.tarjeta.jugador) : o.nombre) });
+const NO_SE_VEN: Record<TipoVivo, string> = {
+  aparatos: 'No se ven aparatos en la foto.',
+  pokemon: 'No se ven cartas Pokémon en la foto.',
+  deportivas: 'No se ven tarjetas deportivas en la foto.',
+};
+
+/** Sin señal, o sin IA por hoy: la carta que el celular alcanzó a leer solo. No se sabe dónde está, así que va sin recuadro. */
+async function sinIa(lineas: string[]): Promise<Salida | null> {
+  const leida = (await guiaLista()) ? cartaSinSenal(lineas) : null;
+  if (!leida) return null;
+  const carta = leerCarta(leida.nombre, leida.numero);
+  if (!toma.objetos.some((o) => o.carta && enLaToma(o, toma.escena) && mismaCarta(o.carta, carta))) agregar({ ...deCarta(carta), verificado: null });
+  return { que: 'bien', mensaje: 'La leyó tu celular, sin internet.' };
+}
+
 /**
  * Identifica todo lo que se ve en una foto con una sola consulta y lo junta con lo que ya había en la toma.
  * Sin `ref` (la cámara no pudo leer los cuadros) no hay recuadros y cada foto es una toma aparte.
  */
 export async function identificarFoto(uri: string, numero: number, ref: Referencia | null): Promise<Salida> {
+  const { tipo } = toma;
   const inicio = Date.now();
   // Lo que se puede, a la vez; pero nada sale del celular hasta saber si se ve una contraseña.
   const [lineas, { foto, paraIa }] = await Promise.all([leerEtiqueta(uri), prepararParaIa(uri)]);
@@ -296,7 +517,7 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     return noSeManda;
   }
   const mandada = Date.now();
-  const respuesta = reconocerUnaVez([uri], [paraIa], true);
+  const respuesta = mirar(tipo, uri, paraIa);
   // La copia para los recortes se guarda mientras la IA contesta.
   const copia = copiar(foto).catch(() => null);
   const r = await respuesta;
@@ -309,7 +530,11 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     });
     return { ...s, tardo };
   };
+  // Mientras contestaba, Pablo pidió buscar otra cosa: esta foto ya no es de lo que se ve.
+  if (toma.tipo !== tipo) return terminar({ que: 'bien', mensaje: null });
   if (!r.ok) {
+    const porElCelular = tipo === 'pokemon' ? await sinIa(lineas ?? []) : null;
+    if (porElCelular) return terminar(porElCelular);
     if (r.status === 0) return terminar({ que: 'sin-senal', mensaje: 'Sin señal: la foto no se pudo identificar.' });
     return terminar({ que: r.status === 429 ? 'cuota' : 'falla', mensaje: r.error });
   }
@@ -318,10 +543,10 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
   const fotosDeAntes = referencias;
   if (ref) referencias = [...referencias.filter((x) => x.foto !== numero), ref].slice(-MAX_REFERENCIAS);
   const escena = ref?.escena ?? numero;
-  if (!r.datos.objetos.length) return terminar({ que: 'sin-aparatos', mensaje: 'No se ven aparatos en la foto.' });
+  if (!r.datos.vistos.length) return terminar({ que: 'sin-aparatos', mensaje: NO_SE_VEN[tipo] });
 
   const vistos = sinRepetir(
-    r.datos.objetos.map(conCorreccion).map((visto) => {
+    r.datos.vistos.map((visto) => {
       const [arriba, izquierda, abajo, derecha] = (visto.recuadro ?? [0, 0, 0, 0]).map((v) => v / 1000);
       const lugar = visto.recuadro && ref ? aLaEscena(ref.base, izquierda, arriba, derecha, abajo) : { x: 0, y: 0, ancho: 0, alto: 0 };
       return { ...lugar, foto: numero, escena, nombre: visto.nombre, visto };
@@ -329,13 +554,23 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
   );
 
   // Los códigos leídos antes de la primera foto pasan a esta toma.
-  if (!toma.escena) cambiar({ objetos: toma.objetos.map((o) => (o.escena ? o : { ...o, escena })) });
-  const { parejas, seFueron } = unir(toma.objetos.filter((o) => !o.seFue), vistos, ref?.ausentes ?? []);
+  if (!toma.escena) cambiar({ objetos: toma.objetos.map((o) => (o.escena || o.tipo !== tipo ? o : { ...o, escena })) });
+  const { parejas, seFueron } = unir(toma.objetos.filter((o) => !o.seFue && o.tipo === tipo).map(conQueSeReconoce), vistos, ref?.ausentes ?? []);
   cambiar({ escena, objetos: toma.objetos.map((o) => (seFueron.includes(o.id) ? { ...o, seFue: true } : o)) });
 
-  const porRevisar: { id: number; recuadro: api.ObjetoReconocido['recuadro'] }[] = [];
-  vistos.forEach(({ visto, ...lugar }, i) => {
+  const porRevisar: { id: number; recuadro: api.ObjetoReconocido['recuadro']; frente?: boolean }[] = [];
+  const enUso = new Set(parejas.filter((id) => id !== null));
+  vistos.forEach(({ visto: loVisto, nombre: _, ...lugar }, i) => {
     const id = parejas[i];
+    const { recuadro } = loVisto;
+    if (loVisto.tipo !== 'aparatos') {
+      const suyo =
+        loVisto.tipo === 'pokemon' ? ponerCarta(loVisto.carta, lugar, id, r.datos.hayGuia) : ponerDeportiva(loVisto.deportiva, lugar, id, enUso, seFueron);
+      enUso.add(suyo);
+      porRevisar.push({ id: suyo, recuadro, frente: loVisto.tipo === 'pokemon' || loVisto.deportiva.frente });
+      return;
+    }
+    const visto = loVisto.aparato;
     const conocido = id === null ? undefined : leer(id);
     const datos = {
       nombre: visto.nombre,
@@ -349,7 +584,7 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     if (!conocido) {
       const nuevo = agregar({ ...datos, ...lugar, verificado: null, precio });
       if (precio === 'buscando') buscarPrecio(nuevo);
-      porRevisar.push({ id: nuevo, recuadro: visto.recuadro });
+      porRevisar.push({ id: nuevo, recuadro });
       return;
     }
     // Es el mismo de antes: se actualiza su lugar. Lo que dijo la IA solo cambia si ahora sabe más
@@ -358,11 +593,11 @@ export async function identificarFoto(uri: string, numero: number, ref: Referenc
     const mejora = !conocido.verificado && (detalle(datos) > detalle(conocido) || (deCerca && detalle(datos) === detalle(conocido) && datos.nombre !== conocido.nombre));
     cambiarObjeto(conocido.id, { ...lugar, ...(mejora ? { ...datos, precio } : {}) });
     if (mejora && precio === 'buscando') buscarPrecio(conocido.id);
-    if (!conocido.imagen || deCerca || !conocido.verificado) porRevisar.push({ id: conocido.id, recuadro: visto.recuadro });
+    if (!conocido.imagen || deCerca || !conocido.verificado) porRevisar.push({ id: conocido.id, recuadro });
   });
 
   void copia.then(async (grande) => {
-    if (grande) await revisarDeCerca(foto, grande, lineas ?? [], porRevisar, vistos.length).catch(() => {});
+    if (grande) await (tipo === 'aparatos' ? revisarDeCerca(foto, grande, lineas ?? [], porRevisar, vistos.length) : recortarTarjetas(foto, grande, porRevisar)).catch(() => {});
     foto.release();
     if (grande && !toma.objetos.some((o) => o.imagen === grande)) borrarFoto(grande);
   });
@@ -408,6 +643,24 @@ async function revisarDeCerca(
     ponerModelo(id, leido.datos);
     // El mismo código leído antes de la foto era este objeto.
     for (const o of toma.objetos) if (o.id !== id && o.codigo === codigo && !o.ancho) quitarObjeto(o.id);
+  }
+}
+
+/** El recorte de cada tarjeta. De la carta que la IA no pudo decir cuál es, el celular lee el número de cerca. */
+async function recortarTarjetas(foto: ImageRef, grande: string, tarjetas: { id: number; recuadro: api.ObjetoReconocido['recuadro']; frente?: boolean }[]) {
+  for (const { id, recuadro, frente } of tarjetas) {
+    const antes = leer(id);
+    // La foto que se queda es la del frente.
+    if (!antes || (antes.imagen && (antes.carta?.elegida || !frente))) continue;
+    const imagen = recuadro ? await recortar(foto, recuadro) : tarjetas.length === 1 ? grande : null;
+    if (!imagen) continue;
+    const { carta, verificado } = leer(id) ?? {};
+    cambiarObjeto(id, { imagen });
+    if (!carta || carta.elegida || verificado) continue;
+    const numero = numeroDeCerca(carta.nombre, (await leerEtiqueta(imagen)) ?? []);
+    if (!numero || leer(id)?.carta !== carta) continue;
+    const mejor = mejorCarta(carta, leerCarta(carta.nombre, numero));
+    if (mejor !== carta) cambiarObjeto(id, deCarta(mejor));
   }
 }
 

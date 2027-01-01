@@ -1,20 +1,15 @@
 /**
- * Cuentas sobre lo que tienes: cuánto lleva cada artículo, cuáles están estancados y cuánto vale hoy (en cuánto lo publicaste, el
- * precio medio de usados en eBay o la última mediana de Google Shopping; nunca estimado).
+ * Cuentas sobre lo que tienes: cuánto sueles tardar en vender y cuánto vale hoy cada cosa (en cuánto lo publicaste, el precio medio
+ * de usados en eBay o la última mediana de Google Shopping; nunca estimado).
  */
 import { useEffect, useSyncExternalStore } from 'react';
 
 import { ajusteDe, aplicarAjuste, comoEsta } from './ajustes';
 import * as api from './api';
 import type { AjustesApi, ValorArticuloApi } from './api';
-import { hoy, useArticulos } from './articulos';
+import { useArticulos } from './articulos';
 import { diasEntre, normal } from './formato';
 import { NOMBRE_CONDICION, codigoDe, gananciaDe, loQueTrae, sinVender, type Articulo, type Producto } from './tipos';
-
-/** Días desde la compra de un artículo que sigue sin venderse. */
-export function diasSinVender(a: Articulo): number | null {
-  return sinVender(a) && a.fechaCompra ? diasEntre(a.fechaCompra, hoy()) : null;
-}
 
 /** Cuánto tardas en vender (mediana); null si hay menos de 3 ventas con fecha de compra. */
 export function diasTipicosDeVenta(articulos: Articulo[]): number | null {
@@ -23,20 +18,6 @@ export function diasTipicosDeVenta(articulos: Articulo[]): number | null {
     .map((a) => diasEntre(a.fechaCompra as string, a.fechaVenta as string))
     .sort((x, y) => x - y);
   return dias.length >= 3 ? dias[Math.floor(dias.length / 2)] : null;
-}
-
-/** A partir de cuántos días un artículo se considera estancado: el doble de lo que sueles tardar, o 30. */
-export function umbralEstancado(articulos: Articulo[]): number {
-  const tipico = diasTipicosDeVenta(articulos);
-  return tipico != null ? Math.max(14, tipico * 2) : 30;
-}
-
-export function estancados(articulos: Articulo[]): { articulo: Articulo; dias: number }[] {
-  const umbral = umbralEstancado(articulos);
-  return articulos
-    .map((articulo) => ({ articulo, dias: diasSinVender(articulo) ?? 0 }))
-    .filter((x) => x.dias > umbral)
-    .sort((a, b) => b.dias - a.dias);
 }
 
 /** La ganancia de varias ventas y de cuántas sale: de las que no dicen cuánto costaron no se puede saber. */
@@ -132,6 +113,34 @@ export function borradorAnuncio(a: Articulo, precio: number | null): Anuncio {
     .filter(Boolean)
     .join('\n');
   return { titulo, descripcion, precio: precio ? String(precio) : '' };
+}
+
+/**
+ * Lo que se le manda a Muse con las fotos. El modelo ya está verificado y el precio lo puso Pablo: Muse no los cambia; si algo no le
+ * cuadra, avisa. `conectado`: ya puede guardar el enlace del anuncio en la app.
+ */
+export function textoParaMuse(a: Articulo, { titulo, descripcion, precio }: Anuncio, conectado: boolean): string {
+  const codigo = codigoDe(a.id);
+  const datos: [string, string | null][] = [
+    ['Código', codigo],
+    ['Modelo exacto, ya verificado', [a.nombre, a.modelo && !normal(a.nombre).includes(normal(a.modelo)) ? a.modelo : null].filter(Boolean).join(', modelo ')],
+    ['Marca', a.marca],
+    ['Estado', a.condicion ? NOMBRE_CONDICION[a.condicion] : null],
+    ['Incluye', loQueTrae(a)?.replace(/^Trae /, '') ?? null],
+    ['Precio de venta', `$${Number(precio).toLocaleString('es-MX')} pesos`],
+    ['Título', titulo.trim()],
+  ];
+  return [
+    'Publica este artículo en Facebook Marketplace con las fotos que te mando.',
+    'Usa este modelo y este precio tal cual, sin cambiarlos ni redondearlos. Si algo no te cuadra con las fotos, avísame antes de publicar.',
+    datos
+      .filter(([, v]) => v)
+      .map(([que, v]) => `${que}: ${v}`)
+      .join('\n'),
+    `Descripción:\n${descripcion.trim()}\n\n${codigo}`,
+    `Deja el código ${codigo} al final de la descripción: con él sé cuál se vendió.`,
+    ...(conectado ? ['Cuando ya esté publicado, guarda el enlace del anuncio en Revende con marcar_publicado.'] : []),
+  ].join('\n\n');
 }
 
 /** El anuncio completo. Al final siempre lleva el código del artículo, para relacionarlo con su venta. */

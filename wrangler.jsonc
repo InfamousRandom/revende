@@ -2,14 +2,12 @@
   "name": "revende",
   "main": "worker/index.js",
   "compatibility_date": "2026-10-01",
-  "assets": {
-    "directory": "./out",
-    "binding": "ASSETS",
-    "not_found_handling": "404-page",
-    "run_worker_first": ["/api/*"]
-  },
+  // Lo pide la librería del permiso de Muse para leer los datos de quien se conecta sin que la engañen hacia direcciones internas.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  // OAUTH_KV: las conexiones de Muse (worker/conector.js). Es el mismo almacén con el nombre que pide la librería; sus llaves no chocan.
   "kv_namespaces": [
-    { "binding": "CACHE", "id": "3bbdb431f6f94a3b82bc214701406b4e" }
+    { "binding": "CACHE", "id": "3bbdb431f6f94a3b82bc214701406b4e" },
+    { "binding": "OAUTH_KV", "id": "3bbdb431f6f94a3b82bc214701406b4e" }
   ],
   // Historial de ventas, catálogo y capturas de usado (Fase 3). Migraciones en migrations/.
   "d1_databases": [

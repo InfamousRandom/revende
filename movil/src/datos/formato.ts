@@ -14,9 +14,11 @@ export function pesosConSigno(monto: number): string {
 
 /** 'AAAA-MM-DD' → "12 oct"; si no es de este año, "12 oct 2025". */
 export function fechaCorta(fecha: string): string {
-  const formato = fecha.startsWith(`${new Date().getFullYear()}-`) ? FECHA_CORTA : FECHA_CON_ANIO;
-  return formato.format(new Date(`${fecha}T00:00:00Z`));
+  return fecha.startsWith(`${new Date().getFullYear()}-`) ? diaYMes(fecha) : FECHA_CON_ANIO.format(new Date(`${fecha}T00:00:00Z`));
 }
+
+/** "12 oct", donde el año ya está a la vista. */
+export const diaYMes = (fecha: string) => FECHA_CORTA.format(new Date(`${fecha}T00:00:00Z`));
 
 /** 'AAAA-MM-DD' → "Octubre 2026". */
 export function mesDe(fecha: string): string {

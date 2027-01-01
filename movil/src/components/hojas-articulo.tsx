@@ -1,171 +1,200 @@
-/** Lo que se hace con un artículo del inventario: publicarlo, venderlo y armar su anuncio. Cada hoja se pone solo mientras está abierta. */
+/** Lo que se hace con un artículo del inventario: publicarlo y venderlo. Cada hoja se pone solo mientras está abierta. */
 import * as Clipboard from 'expo-clipboard';
-import * as Sharing from 'expo-sharing';
-import { Megaphone } from 'lucide-react-native';
+import { Image } from 'expo-image';
 import { useState } from 'react';
-import { Share, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { CamposVenta, ventaVacia } from '@/components/campos-venta';
 import { BotonGuardar, Campo, EntradaTexto, MensajeError } from '@/components/formulario';
 import { CampoPesos, Hoja } from '@/components/hoja';
+import { Check, ClipboardPaste, Copy, Send } from '@/components/iconos';
+import { Plegable } from '@/components/plegable';
 import { ThemedText } from '@/components/themed-text';
-import { Boton, Pildora } from '@/components/ui';
+import { BarraDeAcciones, Boton, Pildora, Tarjeta } from '@/components/ui';
 import { Radius, Spacing } from '@/constants/theme';
 import type { precioParaPublicar } from '@/datos/ajustes';
-import { useGuardar } from '@/datos/articulos';
-import { descargarFoto } from '@/datos/editor';
+import { fuenteFoto } from '@/datos/api';
+import { hoy, useArticulos, useGuardar } from '@/datos/articulos';
+import { contestar, type Aviso } from '@/datos/avisos';
+import { compartirAnuncio, MAX_COMPARTIR } from '@/datos/compartir';
+import { useEmparejado } from '@/datos/emparejado';
 import { pesos } from '@/datos/formato';
-import { borradorAnuncio, textoDeAnuncio } from '@/datos/inventario';
+import { borradorAnuncio, textoDeAnuncio, textoParaMuse } from '@/datos/inventario';
+import { usePreferencias } from '@/datos/preferencias';
 import { codigoDe, type Articulo, type Foto } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
-type Regla = ReturnType<typeof precioParaPublicar>;
 type Comun = { articulo: Articulo; onCerrar: () => void };
+/** Lo que propone Muse y falta que Pablo diga si sí. */
+export type Propuesta = Extract<Aviso, { tipo: 'propuesta' }>;
 
-/** Lo que estaba apartado sin publicarse, al publicarlo queda publicado. Cambiar el precio de lo ya publicado no lo mueve. */
-const publicadoEn = (a: Articulo, precio: number) => ({ precio_publicado: precio, ...(a.fechaPublicado ? {} : { fecha_apartado: null }) });
-
-/** El precio llega lleno con la regla; Pablo lo aprueba o lo cambia. */
-export function HojaPublicar({ articulo, regla, onCerrar }: Comun & { regla: Regla }) {
-  const [precio, setPrecio] = useState(String(articulo.precioPublicado ?? regla?.precio ?? ''));
-  const { ocupado, error, guardar } = useGuardar(articulo.id, onCerrar);
-  const publicado = articulo.precioPublicado != null;
-  return (
-    <Hoja visible titulo={publicado ? 'Cambiar el precio publicado' : '¿En cuánto lo publicas?'} onCerrar={onCerrar}>
-      <CampoPesos etiqueta="Precio publicado" valor={precio} onCambio={setPrecio} autoFocus={!precio} />
-      {regla ? (
-        <View style={{ gap: Spacing.sm }}>
-          <View style={styles.pildoras}>
-            <Pildora texto={`Con tu regla: ${pesos(regla.precio)}`} activa={precio === String(regla.precio)} onPress={() => setPrecio(String(regla.precio))} />
-          </View>
-          <ThemedText type="chico" themeColor="textoSecundario">
-            {regla.partes.join(' · ')}
-          </ThemedText>
-        </View>
-      ) : (
-        <ThemedText type="chico" themeColor="textoSecundario">
-          Todavía no hay precio medio de este modelo para sugerirte uno.
-        </ThemedText>
-      )}
-      <BotonGuardar
-        texto={publicado ? 'Guardar' : 'Marcar como publicado'}
-        falta={Number(precio) > 0 ? null : 'Escribe el precio.'}
-        error={error}
-        ocupado={ocupado}
-        onPress={() => guardar(publicadoEn(articulo, Number(precio)))}
-      />
-    </Hoja>
-  );
-}
-
-export function HojaVender({ articulo, onCerrar }: Comun) {
-  const [venta, setVenta] = useState(ventaVacia);
-  const { ocupado, error, guardar } = useGuardar(articulo.id, onCerrar);
-  return (
-    <Hoja visible titulo="Lo vendí" onCerrar={onCerrar}>
-      <CamposVenta valor={venta} onCambio={setVenta} publicado={articulo.precioPublicado} desde={articulo.fechaCompra} autoFocus />
-      <BotonGuardar
-        texto="Guardar venta"
-        falta={Number(venta.precio) > 0 ? null : 'Escribe en cuánto se vendió.'}
-        error={error}
-        ocupado={ocupado}
-        onPress={() => guardar({ precio_venta: Number(venta.precio), fecha_venta: venta.fecha, canal: venta.canal })}
-      />
-    </Hoja>
-  );
-}
-
-/** Texto del anuncio para copiar o compartir. El código del artículo siempre va al final: así se sabe después cuál se vendió. */
-export function HojaAnuncio({ articulo, regla, portada, onCerrar }: Comun & { regla: Regla; portada: Foto | undefined }) {
+/**
+ * Publicar en un solo paso: el precio (llega con la regla y Pablo lo aprueba), las fotos y el texto van a Muse, y luego queda marcado
+ * como publicado. Si ya lo está, aquí se cambia el precio o se vuelve a mandar.
+ */
+export function HojaPublicar({ articulo, regla, fotos, onCerrar }: Comun & { regla: ReturnType<typeof precioParaPublicar>; fotos: Foto[] }) {
   const theme = useTheme();
-  const [anuncio, setAnuncio] = useState(() => borradorAnuncio(articulo, articulo.precioPublicado ?? regla?.precio ?? null));
+  const { codigo } = useEmparejado();
+  const { muse } = usePreferencias();
+  const { actualizar } = useArticulos();
+  const [anuncio, setAnuncio] = useState(() => borradorAnuncio(articulo, articulo.precioPublicado ?? articulo.precioAprobado ?? regla?.precio ?? null));
+  const [enlace, setEnlace] = useState(articulo.enlaceAnuncio ?? '');
+  const [sinMandar, setSinMandar] = useState<number[]>([]);
   const [copiado, setCopiado] = useState(false);
-  const [compartido, setCompartido] = useState(false);
+  const [mandado, setMandado] = useState<number | null>(null);
   const [preparando, setPreparando] = useState(false);
   const { ocupado, error, setError, guardar } = useGuardar(articulo.id, onCerrar);
-  const texto = textoDeAnuncio(articulo.id, anuncio);
   const precio = Number(anuncio.precio);
-  // Después de compartirlo: falta decir que ya se publicó.
-  const faltaPublicar = (copiado || compartido) && (!articulo.fechaPublicado || precio !== articulo.precioPublicado);
+  const publicado = articulo.fechaPublicado !== null;
+  const otroPrecio = publicado && precio !== articulo.precioPublicado;
+  const otroEnlace = enlace.trim() !== (articulo.enlaceAnuncio ?? '');
+  const van = fotos.filter((f) => !sinMandar.includes(f.id)).slice(0, MAX_COMPARTIR);
 
-  const copiar = async () => {
+  const conPrecio = (hacer: () => void) => () => {
+    if (!(precio > 0)) return setError('Escribe en cuánto lo vendes.');
     setError(null);
-    await Clipboard.setStringAsync(texto);
-    setCopiado(true);
+    hacer();
   };
-  const compartirTexto = async () => {
-    setError(null);
-    try {
-      await Share.share({ title: anuncio.titulo, message: texto });
-      setCompartido(true);
-    } catch {
-      setError('No se pudo abrir el menú para compartir. Usa «Copiar texto».');
-    }
-  };
-  // Android solo comparte un archivo a la vez: va la foto de portada y el texto queda copiado para pegarlo.
-  const compartirConFoto = async (foto: Foto) => {
+  const mandar = conPrecio(async () => {
     setPreparando(true);
     try {
-      await copiar();
-      const archivo = await descargarFoto(foto.id, foto.tipo === 'image/png' ? '.png' : foto.tipo === 'image/webp' ? '.webp' : '.jpg');
-      if (!(await Sharing.isAvailableAsync())) throw new Error('sin compartir');
-      await Sharing.shareAsync(archivo, { mimeType: foto.tipo, dialogTitle: anuncio.titulo });
+      // Desde aquí el precio ya está decidido: es el que Muse ve en el inventario.
+      if (!publicado && precio !== articulo.precioAprobado) void actualizar(articulo.id, { precio_aprobado: precio });
+      setMandado(await compartirAnuncio(van, textoParaMuse(articulo, anuncio, muse), anuncio.titulo));
     } catch {
-      setError('No se pudo compartir la foto. El texto quedó copiado.');
+      setError('No se pudo abrir el menú para compartir. El texto quedó copiado: pégalo en Muse.');
     } finally {
       setPreparando(false);
     }
-  };
+  });
+  const copiar = conPrecio(() => void Clipboard.setStringAsync(textoDeAnuncio(articulo.id, anuncio)).then(() => setCopiado(true)));
+  // Lo que estaba apartado sin publicarse, al publicarlo queda publicado. Cambiar el precio de lo ya publicado no lo mueve.
+  const marcar = conPrecio(
+    () =>
+      void guardar({
+        precio_publicado: precio,
+        ...(otroEnlace && { enlace_anuncio: enlace.trim() || null }),
+        ...(!publicado && { fecha_publicado: hoy(), fecha_apartado: null }),
+      }),
+  );
 
+  const cambio = otroPrecio || (publicado && otroEnlace);
+  const faltaMarcar = mandado !== null && (!publicado || otroPrecio);
   return (
-    <Hoja visible titulo="Anuncio" onCerrar={onCerrar}>
-      <Campo etiqueta="Título">
-        <EntradaTexto etiqueta="Título" valor={anuncio.titulo} onCambio={(titulo) => setAnuncio((a) => ({ ...a, titulo }))} />
-      </Campo>
-      <Campo etiqueta="Descripción">
-        <EntradaTexto etiqueta="Descripción" valor={anuncio.descripcion} onCambio={(descripcion) => setAnuncio((a) => ({ ...a, descripcion }))} multilinea alto={120} />
-      </Campo>
-      <CampoPesos etiqueta="Precio" valor={anuncio.precio} onCambio={(p) => setAnuncio((a) => ({ ...a, precio: p }))} />
-      <View style={[styles.codigo, { backgroundColor: theme.superficie }]}>
-        <ThemedText type="cuerpoFuerte">{codigoDe(articulo.id)}</ThemedText>
-        <ThemedText type="chico" themeColor="textoSecundario" style={{ flex: 1 }}>
-          Va solo al final del anuncio. No lo borres: con él se sabe cuál se vendió.
+    <Hoja visible titulo={publicado ? 'Anuncio' : 'Publicar'} onCerrar={onCerrar}>
+      <View style={{ gap: Spacing.sm }}>
+        <CampoPesos etiqueta="¿En cuánto lo vendes?" valor={anuncio.precio} onCambio={(p) => setAnuncio((a) => ({ ...a, precio: p }))} autoFocus={!anuncio.precio} />
+        {regla && precio !== regla.precio ? (
+          <View style={styles.pildoras}>
+            <Pildora texto={`Con tu regla: ${pesos(regla.precio)}`} activa={false} onPress={() => setAnuncio((a) => ({ ...a, precio: String(regla.precio) }))} />
+          </View>
+        ) : null}
+        <ThemedText type="chico" themeColor="textoSecundario">
+          {regla ? regla.partes.join(' · ') : 'Todavía no hay precio medio de este modelo para sugerirte uno.'}
         </ThemedText>
       </View>
-      <ThemedText type="chico" themeColor={copiado ? 'dinero' : 'textoSecundario'} aria-live="polite">
-        {copiado
-          ? 'El texto quedó copiado. Pégalo en la descripción del anuncio.'
-          : portada
-            ? 'Se comparte la foto de portada y el texto queda copiado para pegarlo.'
-            : 'Este artículo no tiene fotos: se comparte solo el texto.'}
-      </ThemedText>
+
+      {fotos.length ? (
+        <View style={{ gap: Spacing.sm }}>
+          <ThemedText type="cuerpoFuerte">
+            {van.length === fotos.length ? `Van ${fotos.length === 1 ? 'su foto' : `sus ${fotos.length} fotos`}` : `Van ${van.length} de ${fotos.length} fotos`}
+          </ThemedText>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: Spacing.sm }}>
+            {fotos.map((f, i) => {
+              const va = van.includes(f);
+              return (
+                <Pressable
+                  key={f.id}
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`Foto ${i + 1}`}
+                  aria-checked={va}
+                  onPress={() => setSinMandar((s) => (s.includes(f.id) ? s.filter((x) => x !== f.id) : [...s, f.id]))}>
+                  <Image source={fuenteFoto(f.id, codigo)} style={[styles.foto, { backgroundColor: theme.superficieAlta, opacity: va ? 1 : 0.35 }]} contentFit="cover" />
+                  {va ? (
+                    <View style={[styles.va, { backgroundColor: theme.primario }]}>
+                      <Check size={12} color={theme.sobrePrimario} />
+                    </View>
+                  ) : null}
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        </View>
+      ) : (
+        <ThemedText type="chico" themeColor="textoSecundario">
+          Todavía no tiene fotos: se manda solo el texto.
+        </ThemedText>
+      )}
+
+      <Tarjeta style={{ paddingVertical: Spacing.xs }}>
+        <Plegable primero titulo="Texto del anuncio" detalle={`${anuncio.titulo} · ${codigoDe(articulo.id)}`}>
+          <Campo etiqueta="Título">
+            <EntradaTexto etiqueta="Título" valor={anuncio.titulo} onCambio={(titulo) => setAnuncio((a) => ({ ...a, titulo }))} />
+          </Campo>
+          <Campo etiqueta="Descripción" ayuda={`Al final va solo el código ${codigoDe(articulo.id)}: con él se sabe cuál se vendió.`}>
+            <EntradaTexto etiqueta="Descripción" valor={anuncio.descripcion} onCambio={(descripcion) => setAnuncio((a) => ({ ...a, descripcion }))} multilinea alto={120} />
+          </Campo>
+          <Boton texto={copiado ? 'Anuncio copiado' : 'Copiar el anuncio'} variante="secundario" Icono={copiado ? Check : Copy} onPress={copiar} />
+        </Plegable>
+        {publicado || mandado !== null ? (
+          <Plegable titulo="Enlace del anuncio" detalle={articulo.enlaceAnuncio ? 'Guardado: se abre desde la ficha' : muse ? 'Lo guarda Muse, o pégalo tú' : 'Para abrirlo desde la ficha'}>
+            <EntradaTexto etiqueta="Enlace del anuncio" valor={enlace} onCambio={setEnlace} placeholder="https://www.facebook.com/marketplace/item/…" inputMode="url" autoCapitalize="none" autoCorrect={false} />
+            <Boton texto="Pegar lo que copié" variante="secundario" Icono={ClipboardPaste} onPress={() => void Clipboard.getStringAsync().then((t) => setEnlace(t.trim()))} />
+          </Plegable>
+        ) : null}
+      </Tarjeta>
+
       <MensajeError error={error} />
-      {faltaPublicar ? (
-        <BotonGuardar
-          texto={precio > 0 ? `Ya lo publiqué en ${pesos(precio)}` : 'Ya lo publiqué'}
-          falta={precio > 0 ? null : 'Escribe en cuánto lo publicaste.'}
-          error={null}
-          ocupado={ocupado}
-          onPress={() => guardar(publicadoEn(articulo, precio))}
-        />
-      ) : null}
-      {portada ? (
+      <BarraDeAcciones
+        enHoja
+        pregunta={
+          mandado !== null
+            ? `${mandado === 0 ? 'El texto' : mandado < van.length ? 'Solo se pudo mandar 1 foto. El texto' : 'El texto también'} quedó copiado, por si hay que pegarlo.`
+            : undefined
+        }>
+        {!publicado || cambio ? (
+          <Boton texto={ocupado ? 'Guardando…' : publicado ? (otroPrecio && !otroEnlace ? 'Guardar precio' : 'Guardar') : 'Ya lo publiqué'} variante={faltaMarcar ? 'primario' : 'secundario'} ocupado={ocupado} onPress={marcar} />
+        ) : null}
         <Boton
-          texto={preparando ? 'Preparando…' : 'Compartir con foto'}
-          variante={faltaPublicar ? 'secundario' : 'primario'}
-          Icono={Megaphone}
+          texto={preparando ? 'Preparando…' : mandado !== null ? 'Mandar otra vez' : 'Mandar a Muse'}
+          variante={faltaMarcar ? 'secundario' : 'primario'}
+          Icono={Send}
           ocupado={preparando}
-          onPress={() => compartirConFoto(portada)}
+          onPress={mandar}
         />
-      ) : null}
-      <View style={styles.dos}>
-        <View style={{ flex: 1 }}>
-          <Boton texto="Copiar texto" variante="secundario" onPress={copiar} />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Boton texto="Compartir texto" variante={portada || faltaPublicar ? 'secundario' : 'primario'} onPress={compartirTexto} />
-        </View>
-      </View>
+      </BarraDeAcciones>
+    </Hoja>
+  );
+}
+
+/** `propuesta`: la vio Muse en los chats; llega con lo que dijo y Pablo la corrige o la confirma. */
+export function HojaVender({ articulo, propuesta, onCerrar }: Comun & { propuesta: Propuesta | null }) {
+  const [venta, setVenta] = useState(() => {
+    const { precio_venta, fecha_venta } = propuesta?.datos.cambios ?? {};
+    return propuesta ? { precio: String(precio_venta ?? ''), fecha: fecha_venta ?? hoy(), canal: 'marketplace' as const } : ventaVacia();
+  });
+  const { ocupado, error, guardar } = useGuardar(articulo.id, onCerrar);
+  const [contestando, setContestando] = useState(false);
+  const [errorAviso, setErrorAviso] = useState<string | null>(null);
+  const mandar = async () => {
+    const datos = { precio_venta: Number(venta.precio), fecha_venta: venta.fecha, canal: venta.canal };
+    if (!propuesta) return guardar(datos);
+    setContestando(true);
+    const fallo = await contestar(propuesta.id, 'si', datos);
+    setContestando(false);
+    setErrorAviso(fallo);
+    if (!fallo) onCerrar();
+  };
+  return (
+    <Hoja visible titulo="Lo vendí" onCerrar={onCerrar}>
+      <CamposVenta valor={venta} onCambio={setVenta} publicado={propuesta?.datos.cambios.precio_venta ? null : articulo.precioPublicado} desde={articulo.fechaCompra} autoFocus={!venta.precio} />
+      <BotonGuardar
+        texto="Guardar venta"
+        falta={Number(venta.precio) > 0 ? null : 'Escribe en cuánto se vendió.'}
+        error={error ?? errorAviso}
+        ocupado={ocupado || contestando}
+        onPress={() => void mandar()}
+      />
     </Hoja>
   );
 }
@@ -176,15 +205,19 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
     gap: Spacing.sm,
   },
-  codigo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
+  foto: {
+    width: 72,
+    height: 72,
     borderRadius: Radius.md,
-    padding: Spacing.md,
   },
-  dos: {
-    flexDirection: 'row',
-    gap: Spacing.md,
+  va: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 20,
+    height: 20,
+    borderRadius: Radius.pildora,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });

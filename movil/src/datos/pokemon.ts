@@ -74,6 +74,13 @@ function agregar(mapa: Map<string, Fila[]>, clave: string, fila: Fila) {
   else mapa.set(clave, [fila]);
 }
 
+/** Lo que se escribe en un solo campo: "Charizard ex 199/165" → nombre y número. */
+export function partirCarta(texto: string): { nombre: string; numero: string } {
+  const limpio = texto.replace(/\s+/g, ' ').replace(/ ?\/ ?/g, '/').trim();
+  const m = /^(.*?)(?:^| )#?([a-z]{0,5}\d{1,4}[a-z]?(?:\/[a-z]{0,5}\d{0,4})?)$/i.exec(limpio);
+  return m ? { nombre: m[1].trim(), numero: m[2] } : { nombre: limpio, numero: '' };
+}
+
 export function indexar(guia: GuiaCruda): Indice {
   const indice: Indice = { filas: [], porNumero: new Map(), porNombre: new Map() };
   // Muchas cartas repiten nombre.
@@ -130,6 +137,26 @@ export function buscar(indice: Indice, nombre: string, numeroEscrito: string, ma
   return { cartas: [...filas].sort(porOrden).slice(0, maximo).map(presentar), total: filas.length };
 }
 
+/** ¿Es el mismo nombre, con a lo más una letra mal leída? "Shelos" y "Shellos". */
+export function seParecen(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((t) => normal(t).replace(/ /g, ''));
+  return x === y || (Math.min(x.length, y.length) >= 6 && diferencia(x, y, 1) <= 1);
+}
+
+/**
+ * Las cartas que son justo esa: mismo número, mismo total y mismo nombre. Con un número mal leído casi nunca hay ninguna, y
+ * así no se da el precio de otra. `completo` = el número dice por sí solo cuál es; sin el total hay que preguntar.
+ */
+export function exactas(indice: Indice, nombre: string, numeroLeido: string): { cartas: CartaPokemon[]; completo: boolean } {
+  const [numero, total] = partirNumero(numeroLeido);
+  if (!numero || !nombre.trim()) return { cartas: [], completo: false };
+  const palabras = normal(nombre).split(' ').filter(Boolean);
+  const filas = (indice.porNumero.get(numero) ?? []).filter(
+    (f) => (!total || f.total === total) && (palabras.every((p) => ` ${f.nombre}`.includes(` ${p}`)) || seParecen(f.junto, nombre)),
+  );
+  return { cartas: filas.sort(porOrden).slice(0, 12).map(presentar), completo: Boolean(total) || /[a-z]/.test(numero) };
+}
+
 // ---------- Por el texto leído en la foto ----------
 
 // Lo que el lector confunde dentro de un número.
@@ -171,6 +198,15 @@ function parecido(nombre: string, lineas: string[]): number {
     if (p > mejor) mejor = p;
   }
   return mejor;
+}
+
+/** Los números de carta que se alcanzan a leer: ["199/165", "SWSH149"]. */
+export function numerosEn(lineas: string[]): string[] {
+  const vistos = lineas.flatMap((l) => [
+    ...[...l.matchAll(FRACCION)].map(([, a, b]) => `${comoDigitos(a)}/${comoDigitos(b)}`),
+    ...[...l.matchAll(CODIGO)].map(([, letras, n]) => `${letras}${n}`),
+  ]);
+  return [...new Set(vistos)];
 }
 
 export type Lectura = {

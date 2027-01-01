@@ -1,5 +1,5 @@
 /** Sin señal se ve lo último guardado en el celular: aquí se dice de cuándo es. */
-import { CloudOff } from 'lucide-react-native';
+import { CloudOff } from '@/components/iconos';
 import { Pressable, StyleSheet } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';

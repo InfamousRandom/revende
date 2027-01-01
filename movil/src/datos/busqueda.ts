@@ -13,10 +13,14 @@ import { RESULTADO_EJEMPLO } from './ejemplo';
 import { codigoEnFoto, leerEtiqueta, reducirFoto } from './escaneo';
 import { mismaMarca, modelosEnEtiqueta, opcionEnEtiqueta, traeContrasena } from './etiqueta';
 import { normal } from './formato';
+import { guardadoSegunLectura, guardarReciente, idDeReciente, yaBuscado } from './recientes';
+import { operacionesGuardadas } from './sincronia';
 import type { VerificadoPor } from './tipos';
+import { resumenDeVentas } from './ventas';
 
 export type Entrada =
-  | { tipo: 'texto'; consulta: string }
+  /** `visto`: lo que ya se sabe porque lo reconoció la cámara en vivo. */
+  | { tipo: 'texto'; consulta: string; visto?: Pick<Resultado, 'marca' | 'codigo' | 'verificado' | 'segunIa' | 'familia' | 'sinModelo' | 'opciones' | 'foto'> }
   | { tipo: 'codigo'; codigo: string }
   /** `extra`: más fotos del mismo artículo (etiqueta, código, otro ángulo). */
   | { tipo: 'foto'; uri: string; extra?: string[]; /** Cuál aparato, si en la foto se ven varios (0 = el principal). */ objeto?: number };
@@ -61,6 +65,8 @@ export type Resultado = {
   producto: { id: number; nombre: string } | null;
   /** Precios de usado que viste publicados (Marketplace, etc.), de los últimos 12 meses. */
   capturas: api.CapturaApi[];
+  /** Lo que piden en Marketplace, según Muse. Va aparte: no cuenta para la calculadora. */
+  marketplace?: api.MarketplaceApi | null;
   /** Precios de búsquedas anteriores, para ver si sube o baja. */
   historial: api.PrecioVisto[];
   /** Precio medio de usados: no cuenta para la calculadora. null si no se pudo consultar. */
@@ -68,12 +74,18 @@ export type Resultado = {
   /** Foto reducida (para guardarla en el artículo si se compra). */
   foto: string | null;
   avisos: string[];
+  /** Fuentes que todavía no contestan. */
+  faltan: FuentePrecio[];
 };
 
+/** `tuyo`: tus ventas, los precios que anotaste y los de Muse. `catalogo`: Mercado Libre. */
+export type FuentePrecio = 'google' | 'ebay' | 'catalogo' | 'tuyo';
+const TODAS: FuentePrecio[] = ['google', 'ebay', 'catalogo', 'tuyo'];
+
 export const PASOS: Record<Entrada['tipo'], string[]> = {
-  foto: ['Revisando la foto', 'Leyendo la etiqueta', 'Identificando el artículo', 'Buscando precios', 'Listo'],
-  codigo: ['Buscando el código', 'Buscando precios', 'Listo'],
-  texto: ['Buscando el artículo', 'Buscando precios', 'Listo'],
+  foto: ['Revisando la foto', 'Leyendo la etiqueta', 'Identificando el artículo', 'Buscando precios'],
+  codigo: ['Buscando el código', 'Buscando precios'],
+  texto: ['Buscando precios'],
 };
 
 /** Lo mínimo para un resultado guardado antes de que existiera la verificación. */
@@ -83,8 +95,15 @@ export function completarResultado(r: Resultado): Resultado {
     ...r,
     nombreLargo: r.nombreLargo ?? null,
     codigo: r.codigo ?? null,
-    // Los guardados antes no traían cuántos cuentan ni cuándo se consultó.
-    ebay: r.ebay ? { ...r.ebay, cuentan: r.ebay.cuentan ?? r.ebay.ofertas.filter((o) => !o.aviso).length, fecha: r.ebay.fecha ?? '' } : null,
+    // Los guardados antes no traían cuántos cuentan ni cuándo se consultó. Los anuncios de eBay solo se muestran si tienen menos de 6 horas.
+    ebay: r.ebay
+      ? {
+          ...r.ebay,
+          cuentan: r.ebay.cuentan ?? r.ebay.ofertas.filter((o) => !o.aviso).length,
+          fecha: r.ebay.fecha ?? '',
+          ofertas: r.ebay.fecha && Date.now() - Date.parse(r.ebay.fecha) < 6 * 60 * 60 * 1000 ? r.ebay.ofertas : [],
+        }
+      : null,
     verificado: r.verificado !== undefined ? r.verificado : porFoto ? null : r.origen === 'codigo' || r.origen === 'etiqueta' ? r.origen : 'confirmado',
     segunIa: r.segunIa !== undefined ? r.segunIa : r.origen === 'ia' ? r.nombre : null,
     familia: r.familia ?? false,
@@ -92,12 +111,17 @@ export function completarResultado(r: Resultado): Resultado {
     sinPrecios: r.sinPrecios ?? false,
     opciones: r.opciones ?? (porFoto ? r.alternativas.map((nombre) => ({ nombre, nota: null })) : []),
     otrosObjetos: r.otrosObjetos ?? [],
+    faltan: [],
   };
 }
 
 /** No hubo conexión con el servidor: la búsqueda se puede guardar para hacerla al volver la señal. */
 export class SinConexion extends Error {
-  constructor() {
+  /** `guardado`: lo ya buscado que dice ser, según el código o la etiqueta de la foto (`foto`, la de ahora). */
+  constructor(
+    readonly guardado?: ReturnType<typeof guardadoSegunLectura>,
+    readonly foto: string | null = null,
+  ) {
     super('No hay señal. Puedes guardar la búsqueda y se hará sola cuando vuelva el internet.');
   }
 }
@@ -108,24 +132,78 @@ function exigir<T>(r: api.Respuesta<T>): T {
   throw r.status === 0 ? new SinConexion() : new Error(r.error);
 }
 
-type Estado = { paso: number; resultado: Resultado | null; error: string | null; sinConexion: boolean };
+type Estado = {
+  paso: number;
+  /** Lo que ya se sabe; `faltan` dice qué se sigue consultando. */
+  resultado: Resultado | null;
+  /** De cuándo son los precios, si todavía son los de la última vez que se buscó. */
+  deAntes: string | null;
+  error: string | null;
+  sinConexion: boolean;
+};
 
 const esperar = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Lo que llena cada fuente. Tus ventas no están: salen del celular y siempre son las de ahora. */
+const CAMPOS: Record<FuentePrecio, (keyof Resultado)[]> = {
+  google: ['nuevos', 'usados', 'historial'],
+  ebay: ['ebay'],
+  catalogo: ['mercadoLibre', 'categoria', 'lanzamiento', 'alternativas'],
+  tuyo: ['capturas', 'producto', 'marketplace'],
+};
+
+/** Mientras una fuente no contesta, se ve lo que dijo la última vez. */
+function conLoDeAntes(r: Resultado, antes: Resultado): Resultado {
+  const suyos = r.faltan.flatMap((f) => CAMPOS[f]).map((campo) => [campo, antes[campo]]);
+  return { ...r, foto: r.foto ?? antes.foto, ...(Object.fromEntries(suyos) as Partial<Resultado>) };
+}
+
+const sinSenal = (r: Resultado): Resultado => ({ ...r, tusVentas: resumenDeVentas(operacionesGuardadas(), r.nombre) ?? r.tusVentas, faltan: [] });
+
+/** La foto es la de ahora, y lo que solo dice la etiqueta se pregunta. */
+const segunLectura = (por: 'codigo' | 'etiqueta', foto: string | null): Partial<Resultado> => ({
+  origen: por,
+  verificado: por === 'codigo' ? 'codigo' : null,
+  segunIa: null,
+  opciones: [],
+  foto,
+});
+
 export function useBusqueda(entrada: Entrada, deEjemplo: boolean): Estado {
-  const [estado, setEstado] = useState<Estado>({ paso: 0, resultado: null, error: null, sinConexion: false });
+  // Si ya se había buscado, sus precios se ven desde el primer momento mientras llegan los de hoy.
+  const [antes] = useState(() => (deEjemplo ? undefined : yaBuscado(entrada)));
+  const [estado, setEstado] = useState<Estado>({
+    paso: 0,
+    resultado: antes ? { ...antes.resultado, faltan: TODAS } : null,
+    deAntes: antes?.fecha ?? null,
+    error: null,
+    sinConexion: false,
+  });
 
   useEffect(() => {
     let vigente = true;
     const avanzar = (paso: number) => vigente && setEstado((e) => ({ ...e, paso }));
-    const terminar = (resultado: Resultado | null, error: string | null, sinConexion = false) =>
-      vigente && setEstado({ paso: PASOS[entrada.tipo].length - 1, resultado, error, sinConexion });
+    const mostrar = (r: Resultado) => {
+      if (!vigente) return;
+      const sirve = antes && idDeReciente(r.nombre) === antes.id ? antes : undefined;
+      const resultado = sirve ? conLoDeAntes(r, sirve.resultado) : r;
+      setEstado((e) => ({ ...e, resultado, deAntes: sirve && r.faltan.length ? sirve.fecha : null, error: null }));
+    };
 
-    (deEjemplo ? buscarEjemplo(entrada, avanzar) : buscar(entrada, avanzar))
-      .then((r) => terminar(r, null))
-      .catch((e: unknown) =>
-        terminar(null, e instanceof Error ? e.message : 'Algo falló. Intenta de nuevo.', e instanceof SinConexion),
-      );
+    (deEjemplo ? buscarEjemplo(entrada, avanzar) : buscar(entrada, avanzar, mostrar)).then(mostrar).catch((e: unknown) => {
+      if (!vigente) return;
+      const corte = e instanceof SinConexion ? e : null;
+      // Sin señal se queda a la vista lo de la última vez.
+      const leido = corte?.guardado;
+      const ultimo = corte ? (leido?.reciente ?? antes) : undefined;
+      setEstado((x) => ({
+        ...x,
+        resultado: ultimo ? { ...sinSenal(ultimo.resultado), ...(leido ? segunLectura(leido.por, corte?.foto ?? null) : {}) } : null,
+        deAntes: ultimo?.fecha ?? null,
+        error: e instanceof Error ? e.message : 'Algo falló. Intenta de nuevo.',
+        sinConexion: Boolean(corte),
+      }));
+    });
     return () => {
       vigente = false;
     };
@@ -204,13 +282,21 @@ export async function verificarConEtiqueta(
   return null;
 }
 
-/** La misma búsqueda sin pantalla (para el modo Lote). */
-export async function buscar(entrada: Entrada, avanzar: (paso: number) => void = () => {}): Promise<Resultado> {
+// Los códigos que hoy no se encontraron: la cámara los sigue viendo, y volver a buscarlos daría lo mismo.
+const sinEncontrar = new Set<string>();
+export const codigoDesconocido = (codigo: string) => sinEncontrar.has(codigo);
+
+/** La misma búsqueda sin pantalla (para el lote). */
+export async function buscar(
+  entrada: Entrada,
+  avanzar: (paso: number) => void = () => {},
+  /** Recibe lo que ya se sabe cada vez que contesta una fuente. */
+  parcial: (r: Resultado) => void = () => {},
+): Promise<Resultado> {
   let nombre = '';
   let nombreLargo: string | null = null;
   let codigo: string | null = null;
   let origen: Resultado['origen'] = 'texto';
-  const alternativas: string[] = [];
   let lens: Resultado['lens'] = [];
   let foto: string | null = null;
   let catalogo: api.CatalogoApi | null = null;
@@ -234,8 +320,11 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
 
   if (entrada.tipo === 'texto') {
     nombre = entrada.consulta;
+    if (entrada.visto) ({ marca, codigo, verificado, segunIa, familia, sinModelo, opciones, foto } = entrada.visto);
   } else if (entrada.tipo === 'codigo') {
-    usarCodigo(entrada.codigo, exigir(await api.buscarCodigo(entrada.codigo)));
+    const c = await api.buscarCodigo(entrada.codigo);
+    if (!c.ok && c.status !== 0) sinEncontrar.add(entrada.codigo);
+    usarCodigo(entrada.codigo, exigir(c));
     avanzar(1);
   } else {
     // Todas las fotos del artículo (máximo 5), reducidas.
@@ -245,9 +334,11 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     verificado = null;
     const objeto = entrada.objeto ?? 0;
     // 1) Código de barras en cualquiera de las fotos: gratis y exacto (es del aparato principal).
+    const codigos: string[] = [];
     for (const f of objeto === 0 ? fotos : []) {
       const leido = await codigoEnFoto(f);
       if (!leido) continue;
+      codigos.push(leido);
       const r = await api.buscarCodigo(leido);
       if (r.ok) {
         usarCodigo(leido, r.datos);
@@ -265,7 +356,7 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
       //    Si se eligió otro aparato de la primera foto, las demás no son de él.
       const seguras = fotos.map((uri, i) => ({ uri, original: originales[i], i })).filter(({ i }) => !traeContrasena(lineas[i]) && (objeto === 0 || i === 0));
       const rIa = seguras.length ? await reconocerUnaVez(seguras.map((f) => f.original), seguras.map((f) => f.uri)) : null;
-      if (rIa && !rIa.ok && rIa.status === 0) throw new SinConexion();
+      if (rIa && !rIa.ok && rIa.status === 0) throw new SinConexion(guardadoSegunLectura(codigos, texto), foto);
       const objetos = rIa?.ok ? rIa.datos.objetos.map(conCorreccion) : [];
       const visto = objetos[objeto] ?? objetos[0];
       marca = visto?.marca ?? null;
@@ -301,72 +392,95 @@ export async function buscar(entrada: Entrada, avanzar: (paso: number) => void =
     avanzar(3);
   }
 
+  const base: Resultado = {
+    nombre, nombreLargo, marca, codigo, categoria: null, lanzamiento: null, origen, verificado, segunIa, familia, sinModelo, sinPrecios: false, opciones, otrosObjetos,
+    alternativas: [], nuevos: null, usados: null, mercadoLibre: null, lens, tusVentas: null, producto: null, capturas: [], historial: [], ebay: null, foto, avisos, faltan: [],
+  };
   // Con una familia ("Nighthawk") o sin modelo ("Mouse inalámbrico") los precios serían de otros
   // aparatos: se buscan hasta que Pablo elija cuál es. Así tampoco se gasta una búsqueda.
-  if (!verificado && (familia || sinModelo)) {
-    return {
-      nombre, nombreLargo, marca, codigo, categoria: null, lanzamiento: null, origen, verificado, segunIa, familia, sinModelo, sinPrecios: true, opciones, otrosObjetos,
-      alternativas: [], nuevos: null, usados: null, mercadoLibre: null, lens, tusVentas: null, producto: null, capturas: [], historial: [], ebay: null, foto, avisos,
-    };
-  }
+  if (!verificado && (familia || sinModelo)) return { ...base, sinPrecios: true };
 
-  const [rPrecios, rCatalogo, rEbay] = await Promise.all([
-    api.buscarPrecios(nombre),
-    catalogo ? Promise.resolve(null) : api.buscarCatalogo(nombre),
-    api.buscarEbay(nombre, codigo),
-  ]);
-  if (rCatalogo?.ok) catalogo = rCatalogo.datos;
-  if (!rPrecios.ok && rPrecios.status === 0) throw new SinConexion();
-  if (!rPrecios.ok) avisos.push(rPrecios.error);
-  const precioNuevo = rPrecios.ok ? rPrecios.datos.nuevos.rango?.mediana : undefined;
-  const rRef = await api.buscarReferencias(nombre, precioNuevo ? Math.round(precioNuevo) : undefined);
+  // Todas las fuentes a la vez; cada precio se ve en cuanto contesta la suya, sin esperar a la más lenta.
+  let r: Resultado = { ...base, tusVentas: resumenDeVentas(operacionesGuardadas(), nombre), faltan: TODAS };
+  let ebay: api.EbayApi | null = null;
+  const poner = (fuente: FuentePrecio, cambios: Partial<Resultado>) => {
+    r = { ...r, ...cambios, alternativas: alternativasDe(nombre, ebay, catalogo), faltan: r.faltan.filter((f) => f !== fuente) };
+    parcial(r);
+  };
+  parcial(r);
 
-  const principal = catalogo?.productos.find((p) => p.completo) ?? null;
+  const deGoogle = async () => {
+    const p = await api.buscarPrecios(nombre);
+    poner(
+      'google',
+      p.ok
+        ? { nuevos: p.datos.nuevos, usados: p.datos.usados, historial: p.datos.historial ?? [] }
+        : { avisos: p.status === 0 ? r.avisos : [...r.avisos, p.error] },
+    );
+    return p;
+  };
+  const deEbay = async () => {
+    const e = await api.buscarEbay(nombre, codigo);
+    if (e.ok) ebay = e.datos;
+    poner('ebay', { ebay });
+    return e;
+  };
+  const delCatalogo = async () => {
+    const c = catalogo ? null : await api.buscarCatalogo(nombre);
+    if (c?.ok) catalogo = c.datos;
+    const principal = principalDe(catalogo);
+    poner('catalogo', {
+      marca: principal?.marca ?? marca,
+      categoria: catalogo?.categoria ?? null,
+      // Si el principal no trae año, el de otra variante del mismo producto (mismo nombre completo).
+      lanzamiento: principal?.lanzamiento ?? catalogo?.productos.find((p) => p.completo && p.lanzamiento)?.lanzamiento ?? null,
+      mercadoLibre: principal ? (catalogo?.precios ?? null) : null,
+    });
+  };
+  const deLoTuyo = async () => {
+    const t = await api.buscarReferencias(nombre);
+    const ventas = t.ok ? t.datos.resumen?.ventas : null;
+    poner(
+      'tuyo',
+      t.ok
+        ? {
+            tusVentas: r.tusVentas ?? (ventas ? { rango: ventas, diasMediana: t.datos.resumen?.dias_mediana ?? null } : null),
+            producto: t.datos.producto,
+            capturas: t.datos.capturas ?? [],
+            marketplace: t.datos.marketplace ?? null,
+          }
+        : {},
+    );
+    return t;
+  };
+
+  const [rGoogle, rEbay, rTuyo] = await Promise.all([deGoogle(), deEbay(), deLoTuyo(), delCatalogo()]);
+  if ([rGoogle, rEbay, rTuyo].every((x) => !x.ok && x.status === 0)) throw new SinConexion();
+  // El precio nuevo de hoy se recuerda con tu producto, para guardarlo cuando lo vendas.
+  const precioNuevo = rGoogle.ok ? rGoogle.datos.nuevos.rango?.mediana : undefined;
+  if (precioNuevo && r.producto) void api.buscarReferencias(nombre, Math.round(precioNuevo));
+  void guardarReciente(r);
+  return r;
+}
+
+const principalDe = (catalogo: api.CatalogoApi | null) => catalogo?.productos.find((p) => p.completo) ?? null;
+
+/** Otros nombres que podrían ser el suyo. */
+function alternativasDe(nombre: string, ebay: api.EbayApi | null, catalogo: api.CatalogoApi | null): string[] {
+  // "Echo Dot" también se vende como "Echo Dot 3ª generación", con otro precio.
+  const lista = (ebay?.versiones ?? []).map((v) => v.nombre);
   // Buscando "JBL Flip 6" no sirve sugerir el "JBL Flip 3": solo los que traen los mismos números.
   const conNumero = normal(nombre).split(' ').filter((t) => /\d/.test(t));
   const mismosNumeros = (otro: string) => conNumero.every((n) => normal(otro).split(' ').includes(n));
-  // "Echo Dot" también se vende como "Echo Dot 3ª generación", con otro precio.
-  for (const v of (rEbay.ok && rEbay.datos.versiones) || []) if (!alternativas.includes(v.nombre)) alternativas.push(v.nombre);
-  for (const p of catalogo?.productos ?? []) {
-    if (p !== principal && mismosNumeros(p.nombre) && !alternativas.includes(p.nombre) && alternativas.length < 5) alternativas.push(p.nombre);
-  }
-  const ventas = rRef.ok ? rRef.datos.resumen?.ventas : null;
-
-  return {
-    nombre,
-    nombreLargo,
-    marca: principal?.marca ?? marca,
-    codigo,
-    categoria: catalogo?.categoria ?? null,
-    // Si el principal no trae año, el de otra variante del mismo producto (mismo nombre completo).
-    lanzamiento: principal?.lanzamiento ?? catalogo?.productos.find((p) => p.completo && p.lanzamiento)?.lanzamiento ?? null,
-    origen,
-    verificado,
-    segunIa,
-    familia,
-    sinModelo,
-    sinPrecios: false,
-    opciones,
-    otrosObjetos,
-    alternativas: alternativas.filter((a) => a !== nombre).slice(0, 5),
-    nuevos: rPrecios.ok ? rPrecios.datos.nuevos : null,
-    usados: rPrecios.ok ? rPrecios.datos.usados : null,
-    mercadoLibre: principal ? (catalogo?.precios ?? null) : null,
-    lens,
-    tusVentas: ventas ? { rango: ventas, diasMediana: rRef.ok ? (rRef.datos.resumen?.dias_mediana ?? null) : null } : null,
-    producto: rRef.ok ? rRef.datos.producto : null,
-    capturas: rRef.ok ? (rRef.datos.capturas ?? []) : [],
-    historial: rPrecios.ok ? (rPrecios.datos.historial ?? []) : [],
-    ebay: rEbay.ok ? rEbay.datos : null,
-    foto,
-    avisos,
-  };
+  const principal = principalDe(catalogo);
+  for (const p of catalogo?.productos ?? []) if (p !== principal && mismosNumeros(p.nombre)) lista.push(p.nombre);
+  return [...new Set(lista)].filter((a) => a !== nombre).slice(0, 5);
 }
 
 // Modo de ejemplo: mismo recorrido con pausas y datos inventados.
 export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) => void = () => {}): Promise<Resultado> {
   const pasos = PASOS[entrada.tipo].length;
-  for (let i = 1; i < pasos - 1; i++) {
+  for (let i = 1; i < pasos; i++) {
     await esperar(600);
     avanzar(i);
   }
@@ -423,5 +537,6 @@ export async function buscarEjemplo(entrada: Entrada, avanzar: (paso: number) =>
     },
     foto: entrada.tipo === 'foto' ? entrada.uri : null,
     avisos: [],
+    faltan: [],
   };
 }

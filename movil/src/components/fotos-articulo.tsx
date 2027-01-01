@@ -1,9 +1,9 @@
 /** Fotos de un artículo: la portada en grande y la tira para agregar, acomodar, editar y borrar. */
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { Camera, ImagePlus, Images, Pencil, Star, Trash2 } from 'lucide-react-native';
+import { Camera, ImagePlus, Images, Pencil, Star, Trash2 } from '@/components/iconos';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 
 import { MensajeError } from '@/components/formulario';
 import { FotosOrdenables } from '@/components/fotos-ordenables';
@@ -12,8 +12,9 @@ import { ThemedText } from '@/components/themed-text';
 import { IconSize, Radius, Spacing } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
+import { guardarFotos, useCola } from '@/datos/cola';
 import { useEmparejado } from '@/datos/emparejado';
-import { pedirFotos, subirFotos, type Origen } from '@/datos/fotos';
+import { pedirFotos, type Origen } from '@/datos/fotos';
 import type { Articulo, Foto } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -41,8 +42,8 @@ export function FotosArticulo({ articulo, fotos, onFotos }: { articulo: Articulo
   const { codigo } = useEmparejado();
   const { sonDeEjemplo, refrescar } = useArticulos();
   const [hoja, setHoja] = useState<null | 'agregar' | Foto>(null);
-  const [subiendo, setSubiendo] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const porSubir = useCola().filter((x) => x.tipo === 'foto' && x.id === articulo.id && !x.error).length;
   if (sonDeEjemplo) return null;
 
   const agregar = async (origen: Origen) => {
@@ -52,10 +53,7 @@ export function FotosArticulo({ articulo, fotos, onFotos }: { articulo: Articulo
     if (!elegidas.uris.length) return;
     // Una foto: se abre en el editor (recortar, girar, quitar fondo). Varias: se guardan todas.
     if (elegidas.uris.length === 1) return router.push({ pathname: '/editor', params: { operacion: String(articulo.id), uri: elegidas.uris[0] } });
-    setSubiendo(true);
-    setError(await subirFotos(articulo.id, elegidas.uris));
-    setSubiendo(false);
-    await refrescar(articulo.id);
+    await guardarFotos(articulo.id, elegidas.uris);
   };
 
   // Se ve el orden nuevo al instante; si el servidor falla, se regresa al anterior.
@@ -76,14 +74,14 @@ export function FotosArticulo({ articulo, fotos, onFotos }: { articulo: Articulo
   };
 
   const foto = hoja && hoja !== 'agregar' ? hoja : null;
-  const icono = subiendo ? <ActivityIndicator color={theme.primario} /> : <ImagePlus size={IconSize.md} color={theme.textoSecundario} />;
+  const icono = <ImagePlus size={IconSize.md} color={theme.textoSecundario} />;
 
   return (
     <View style={{ gap: Spacing.md }}>
-      {articulo.portadaId != null ? (
+      {articulo.portadaId != null || articulo.fotoLocal ? (
         <>
           <Image
-            source={api.fuenteFoto(articulo.portadaId, codigo)}
+            source={articulo.portadaId != null ? api.fuenteFoto(articulo.portadaId, codigo) : { uri: articulo.fotoLocal! }}
             style={[styles.portada, { backgroundColor: theme.superficieAlta }]}
             contentFit="cover"
             transition={150}
@@ -94,7 +92,6 @@ export function FotosArticulo({ articulo, fotos, onFotos }: { articulo: Articulo
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Agregar fotos"
-              disabled={subiendo}
               onPress={() => setHoja('agregar')}
               style={[styles.agregar, styles.cuadro, { borderColor: theme.borde }]}>
               {icono}
@@ -104,15 +101,19 @@ export function FotosArticulo({ articulo, fotos, onFotos }: { articulo: Articulo
       ) : (
         <Pressable
           accessibilityRole="button"
-          disabled={subiendo}
           onPress={() => setHoja('agregar')}
           style={({ pressed }) => [styles.agregar, styles.ancho, { borderColor: theme.borde, opacity: pressed ? 0.6 : 1 }]}>
           {icono}
           <ThemedText type="cuerpoFuerte" themeColor="textoSecundario">
-            {subiendo ? 'Guardando las fotos…' : 'Agregar fotos'}
+            Agregar fotos
           </ThemedText>
         </Pressable>
       )}
+      {porSubir ? (
+        <ThemedText type="chico" themeColor="textoSecundario" style={styles.margen} aria-live="polite">
+          {porSubir === 1 ? 'Subiendo 1 foto' : `Subiendo ${porSubir} fotos`}; puedes salir, sigue sola.
+        </ThemedText>
+      ) : null}
       {error ? (
         <View style={styles.margen}>
           <MensajeError error={error} />

@@ -23,7 +23,7 @@ export function Campo({ etiqueta, ayuda, children }: { etiqueta: string; ayuda?:
   );
 }
 
-type Entrada = Pick<TextInputProps, 'placeholder' | 'autoFocus' | 'autoCapitalize' | 'autoCorrect' | 'maxLength'> & {
+type Entrada = Pick<TextInputProps, 'placeholder' | 'autoFocus' | 'autoCapitalize' | 'autoCorrect' | 'maxLength' | 'inputMode'> & {
   etiqueta: string;
   valor: string;
   onCambio: (v: string) => void;

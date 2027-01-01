@@ -1,5 +1,5 @@
 /** En qué va un artículo que tienes. Se toca el paso al que pasa. */
-import { CircleCheck, Handshake, Megaphone, Package, type LucideIcon } from 'lucide-react-native';
+import { CircleCheck, Handshake, Megaphone, Package, type LucideIcon } from '@/components/iconos';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { ThemedText } from '@/components/themed-text';

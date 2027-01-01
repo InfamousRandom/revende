@@ -2,8 +2,8 @@
 // Una misma tarjeta tiene versiones (colores, numeradas, autógrafo) y calificaciones (PSA 10, BGS 9.5) que
 // cambian el precio hasta 100 veces: cada anuncio se separa por versión y nota, y nunca se mezclan.
 import { buscarEnEbay, FALTAN_LLAVES, mediana } from './ebay.js';
-import { verFotos } from './reconocer.js';
-import { json, normalizar, objetoDe } from './util.js';
+import { sumarUso, usoDeHoy, verFotos } from './reconocer.js';
+import { json, listaDe, normalizar, objetoDe, recuadroDe } from './util.js';
 
 const CATEGORIA = '261328'; // Trading Card Singles (deportes)
 const CACHE_SEGUNDOS = 60 * 60; // precios del momento: se recuerdan solo una hora
@@ -282,10 +282,16 @@ const limpio = (t) => {
 export function leerTarjeta(respuesta) {
   const o = objetoDe(respuesta);
   if (!o) return null;
+  const tarjeta = aTarjeta(o);
+  return { tarjeta: tarjeta?.coleccion ? tarjeta : null };
+}
+
+/** null si no dice de quién es. */
+function aTarjeta(o) {
   // El respaldo a veces junta "Zion Williamson, Pelicans, Baloncesto": si termina en un deporte, solo vale lo primero.
   const jugador = limpio(o.jugador).replace(/\s*[,.;|/-]\s.*(?:f[uú]tbol(?: americano)?|b[aá]squet\w*|baloncesto|b[eé]isbol|hockey|soccer|football|basketball|baseball|ufc|boxeo|tenis|golf|automovilismo)\.?$/i, '');
   const coleccion = limpio(o.coleccion).replace(/\b(?:19|20)\d{2}(?:[-/]\d{2,4})?\b/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!jugador || !coleccion) return { tarjeta: null };
+  if (!jugador) return null;
   const a = anios(limpio(o.anio))[0];
   const tarjeta = {
     jugador,
@@ -299,7 +305,7 @@ export function leerTarjeta(respuesta) {
     novato: o.novato === true,
     nota: notaEn(`${limpio(o.calificadora)} ${limpio(o.calificacion)}`),
   };
-  return { tarjeta: { ...tarjeta, version: versionDeTarjeta({ ...tarjeta, version: limpio(o.version), numerada: limpio(o.numerada) }) } };
+  return { ...tarjeta, version: versionDeTarjeta({ ...tarjeta, version: limpio(o.version), numerada: limpio(o.numerada) }) };
 }
 
 const TARJETA = {
@@ -309,8 +315,67 @@ const TARJETA = {
   leer: leerTarjeta,
 };
 
-/** POST /api/deportivas (fotos del frente y reverso) → { tarjeta | null }. Siempre es aproximado. */
+// Cámara en vivo: varias tarjetas en una foto, unas por el frente y otras por el reverso.
+const PREGUNTA_VARIAS = `La foto muestra una o varias tarjetas deportivas coleccionables, unas por el frente y otras por el reverso. Para CADA tarjeta lee lo que trae impreso:
+- lado: "reverso" si trae estadisticas, biografia, el renglon de copyright o el numero de tarjeta en una esquina, aunque tambien traiga foto. Si no, "frente".
+- jugador: solo el nombre completo, sin equipo ni deporte. Si son varios, maximo 3, separados con coma.
+- numero: el numero de tarjeta impreso en el reverso o en la etiqueta de la calificadora, sin # ("280", "US166", "CPA-LB"). NO es el numero de la camiseta ni la numeracion 12/99. En el frente casi nunca viene: deja "".
+- anio: temporada de la coleccion ("2022", "2019-20"). Solo si se lee en el copyright del reverso o en la etiqueta de la calificadora; las estadisticas suelen ser del ano anterior. Si no se lee, "".
+- coleccion: marca y nombre con que se vende, en ingles y sin ano ("Panini Prizm", "Topps Update", "Topps Chrome UEFA Club Competitions"). "" si no se sabe.
+- version: solo si se nota que NO es la normal: el color o acabado con que se vende ("Silver", "Green Mosaic", "Refractor"). "" si es la normal o no se sabe.
+- numerada: el tiraje si trae numeracion impresa ("/99"). "" si no.
+- autografo, reliquia (trae pedazo de tela).
+- calificadora: solo si esta en funda rigida de PSA, BGS, SGC o CGC. "" si no.
+- calificacion: la nota que se lee en la etiqueta del frente ("10"). Por atras no viene: deja "".
+- recuadro: [ymin,xmin,ymax,xmax] de la tarjeta completa, de 0 a 1000.
+No adivines ni inventes texto que no se lee. Si no hay tarjetas deportivas, responde la lista vacia.
+Responde SOLO JSON: {"tarjetas":[{"lado":"","jugador":"","numero":"","anio":"","coleccion":"","version":"","numerada":"","autografo":false,"reliquia":false,"calificadora":"","calificacion":"","recuadro":[0,0,0,0]}]}`;
+const { leido, equipo, deporte, novato, candidatos, confianza, ...CAMPOS_COMUNES } = CAMPOS;
+const CAMPOS_VARIAS = { lado: TEXTO, ...CAMPOS_COMUNES, recuadro: { type: 'ARRAY', items: { type: 'INTEGER' }, minItems: 4, maxItems: 4 } };
+
+/**
+ * Lo que se vio de cada tarjeta. Medido con fotos reales: por el frente la IA inventa el año, y por atrás de la funda,
+ * la calificación; eso se quita aquí. El número solo se lee en el reverso o en la etiqueta de la funda.
+ */
+export function leerVarias(respuesta) {
+  const lista = listaDe(respuesta);
+  return (
+    lista &&
+    lista
+      .map((o) => {
+        const tarjeta = aTarjeta(o);
+        if (!tarjeta) return null;
+        const enFunda = Boolean(limpio(o.calificadora));
+        const atras = normalizar(o.lado).startsWith('rev') || (Boolean(tarjeta.numero) && !enFunda);
+        // "PSA Authentic Auto 10" califica la firma, no la tarjeta.
+        const nota = atras || /auth/i.test(`${o.calificadora} ${o.calificacion}`) ? null : tarjeta.nota;
+        const seLee = atras || (enFunda && Boolean(tarjeta.numero));
+        const { equipo: _, deporte: __, novato: ___, ...suya } = tarjeta;
+        return { ...suya, nota, anio: seLee ? tarjeta.anio : '', lado: atras ? 'reverso' : 'frente', enFunda, recuadro: recuadroDe(o.recuadro) };
+      })
+      .filter(Boolean)
+      .slice(0, 12)
+  );
+}
+
+const TARJETAS = {
+  version: 'tarjeta-varias1',
+  pregunta: () => PREGUNTA_VARIAS,
+  esquema: () => ({ type: 'OBJECT', required: ['tarjetas'], properties: { tarjetas: { type: 'ARRAY', items: { type: 'OBJECT', required: Object.keys(CAMPOS_VARIAS), properties: CAMPOS_VARIAS } } } }),
+  leer: leerVarias,
+  mientras: (env) => usoDeHoy(env).catch(() => null),
+  maximo: 2400,
+};
+
+/**
+ * POST /api/deportivas (fotos del frente y reverso) → { tarjeta | null }. Siempre es aproximado.
+ * Con `?varias=1` (cámara en vivo) → { tarjetas: [{ …, lado, enFunda, recuadro }], uso }.
+ */
 export async function identificarDeportiva(request, env) {
+  if (new URL(request.url).searchParams.has('varias')) {
+    const r = await verFotos(request, env, TARJETAS);
+    return r.error ?? json({ ok: true, tarjetas: r.valor, proveedor: r.proveedor, cache: r.cache, uso: sumarUso(await r.mientras, r.usos) });
+  }
   const r = await verFotos(request, env, TARJETA);
   return r.error ?? json({ ok: true, tarjeta: r.valor.tarjeta, proveedor: r.proveedor, cache: r.cache });
 }

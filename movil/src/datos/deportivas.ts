@@ -26,6 +26,10 @@ const PERSISTE = Platform.OS !== 'web';
 const carpeta = () => new Directory(Paths.document, 'deportivas');
 const archivo = () => new File(Paths.document, 'deportivas.json');
 
+/** Los anuncios de eBay no se guardan más de 6 horas (lo pide su licencia); el precio medio sí, con su fecha. */
+export const VIGENCIA_MS = 6 * 60 * 60 * 1000;
+export const sinAnunciosViejos = (p: PreciosDeportiva): PreciosDeportiva => (Date.now() - Date.parse(p.fecha) > VIGENCIA_MS ? { ...p, ofertas: [] } : p);
+
 let lista: Guardada[] = [];
 const oyentes = new Set<() => void>();
 
@@ -40,7 +44,7 @@ const cargado: Promise<void> = (async () => {
   try {
     const a = archivo();
     if (!a.exists) return;
-    lista = JSON.parse(await a.text()) as Guardada[];
+    lista = (JSON.parse(await a.text()) as Guardada[]).map((g) => ({ ...g, precios: sinAnunciosViejos(g.precios) }));
     oyentes.forEach((o) => o());
   } catch {
     lista = [];

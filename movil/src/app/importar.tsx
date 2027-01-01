@@ -1,18 +1,19 @@
 import * as Clipboard from 'expo-clipboard';
 import { File } from 'expo-file-system';
-import { router, usePreventRemove } from 'expo-router';
-import { Check, ChevronDown, ChevronRight, Circle, CircleCheck, ClipboardPaste, Copy, FileUp, LogOut, Undo2 } from 'lucide-react-native';
-import { useState, type ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, SectionList, StyleSheet, View } from 'react-native';
+import { router, useLocalSearchParams, usePreventRemove } from 'expo-router';
+import { Check, ChevronDown, ChevronRight, Circle, CircleCheck, ClipboardPaste, Copy, FileUp, LogOut, Undo2 } from '@/components/iconos';
+import { useEffect, useEffectEvent, useState, type ReactNode } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, SectionList, StyleSheet, View } from 'react-native';
 
 import { EntradaTexto, MensajeError } from '@/components/formulario';
 import { CampoPesos, Hoja, OpcionMenu } from '@/components/hoja';
-import { PantallaInterior } from '@/components/pantalla';
+import { PantallaInterior, regresar } from '@/components/pantalla';
 import { ThemedText } from '@/components/themed-text';
 import { Boton, Pildora, Tarjeta, TituloTarjeta } from '@/components/ui';
 import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
-import { importarLista, type ListaApi, type RenglonLista, type Respuestas } from '@/datos/api';
+import { importarLista, leerListaDeAviso, type ListaApi, type RenglonLista, type Respuestas } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
+import { contestar as contestarAviso } from '@/datos/avisos';
 import { normal, pesos } from '@/datos/formato';
 import {
   enGrupos, faltaContestar, NOMBRE_DATO, opcionesDe, PARA_MUSE, preguntaDe, resumenDe, seGuarda, textoDeArchivo, yaGuardada, type Decision,
@@ -22,9 +23,11 @@ import { useTheme } from '@/hooks/use-theme';
 const SIN_RESPUESTAS: Respuestas = { decisiones: {}, precios: {} };
 const cuantas = (n: number, una: string, varias = `${una}s`) => `${n} ${n === 1 ? una : varias}`;
 
-/** Traer ventas de una lista: se revisa, se contesta lo que no quedó claro y hasta entonces se guarda. */
+/** Traer ventas de una lista: se revisa, se contesta lo que no quedó claro y hasta entonces se guarda. `aviso`: la que mandó Muse. */
 export default function Importar() {
   const { recargar } = useArticulos();
+  const { aviso } = useLocalSearchParams<{ aviso?: string }>();
+  const [trayendo, setTrayendo] = useState(Boolean(aviso));
   const [pegado, setPegado] = useState('');
   const [texto, setTexto] = useState('');
   const [lista, setLista] = useState<ListaApi | null>(null);
@@ -50,6 +53,26 @@ export default function Importar() {
     setGuardadas((n) => (n ?? 0) + quedo.guardadas);
     setSinGuardar(false);
     void recargar();
+    // Con algo sin contestar, el aviso se queda para terminarla después.
+    if (aviso && !quedo.lista.renglones.some((x) => faltaContestar(x, r))) void contestarAviso(Number(aviso), 'visto');
+  };
+  const abrirLaDeMuse = useEffectEvent(async (r: Awaited<ReturnType<typeof leerListaDeAviso>>) => {
+    if (!r.ok) setError(r.error);
+    else if (r.datos.aviso.cerrado_en) setError('Esa lista de Muse ya la revisaste.');
+    else await mandar(r.datos.aviso.datos.texto, SIN_RESPUESTAS, false);
+    setTrayendo(false);
+  });
+  useEffect(() => {
+    if (aviso) void leerListaDeAviso(Number(aviso)).then((r) => abrirLaDeMuse(r));
+  }, [aviso]);
+  const descartarLista = async () => {
+    setOcupado(true);
+    const fallo = await contestarAviso(Number(aviso), 'no');
+    setOcupado(false);
+    setError(fallo);
+    if (fallo) return;
+    setSinGuardar(false);
+    regresar();
   };
   const contestar = (cambios: Partial<Respuestas>) => {
     setRespuestas((r) => ({ ...r, ...cambios }));
@@ -57,10 +80,12 @@ export default function Importar() {
   };
 
   return (
-    <PantallaInterior titulo="Traer mis ventas">
+    <PantallaInterior titulo={aviso ? 'Ventas que mandó Muse' : 'Traer mis ventas'}>
       {/* También en Android: la pantalla ya no se encoge sola cuando sale el teclado. */}
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
-        {lista ? (
+        {trayendo ? (
+          <ActivityIndicator />
+        ) : lista ? (
           <Revision
             lista={lista}
             respuestas={respuestas}
@@ -70,6 +95,8 @@ export default function Importar() {
             onContestar={contestar}
             onPrecioEs={(precioEs) => void mandar(texto, { ...SIN_RESPUESTAS, precioEs }, false)}
             onGuardar={() => void mandar(texto, respuestas, true)}
+            deMuse={Boolean(aviso)}
+            onDescartar={aviso && guardadas === null ? () => void descartarLista() : undefined}
             onOtra={() => {
               setLista(null);
               setGuardadas(null);
@@ -194,6 +221,8 @@ function Revision({
   onContestar,
   onPrecioEs,
   onGuardar,
+  deMuse,
+  onDescartar,
   onOtra,
 }: {
   lista: ListaApi;
@@ -205,6 +234,10 @@ function Revision({
   onContestar: (cambios: Partial<Respuestas>) => void;
   onPrecioEs: (que: NonNullable<Respuestas['precioEs']>) => void;
   onGuardar: () => void;
+  /** Sus columnas ya vienen como las pide la app: no hay nada que explicar. */
+  deMuse: boolean;
+  /** Solo la que mandó Muse: no se guarda nada de ella. */
+  onDescartar?: () => void;
   onOtra: () => void;
 }) {
   const [abiertos, setAbiertos] = useState<Record<string, boolean>>({});
@@ -239,7 +272,7 @@ function Revision({
           </View>
         </Tarjeta>
       ) : null}
-      {falta ? null : <ComoSeLeyo lista={lista} />}
+      {falta || deMuse ? null : <ComoSeLeyo lista={lista} />}
     </View>
   );
 
@@ -275,7 +308,12 @@ function Revision({
         )}
         ListFooterComponent={
           <View style={{ paddingTop: Spacing.xl }}>
-            <Boton texto={guardadas === null ? 'Cambiar la lista' : 'Traer otra lista'} variante="secundario" ocupado={ocupado} onPress={onOtra} />
+            <Boton
+              texto={onDescartar ? 'Descartar la lista de Muse' : guardadas === null ? 'Cambiar la lista' : 'Traer otra lista'}
+              variante="secundario"
+              ocupado={ocupado}
+              onPress={onDescartar ?? onOtra}
+            />
           </View>
         }
       />

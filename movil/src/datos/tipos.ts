@@ -27,8 +27,11 @@ export type Articulo = {
   lugarCompra: string | null;
   envio: number;
   otrosGastos: number;
+  /** En cuánto decidió venderlo; al publicarlo manda `precioPublicado`. */
+  precioAprobado: number | null;
   precioPublicado: number | null;
   fechaPublicado: string | null;
+  enlaceAnuncio: string | null;
   fechaApartado: string | null;
   /** El real, no el publicado: puede haber regateo. */
   precioVenta: number | null;
@@ -39,6 +42,8 @@ export type Articulo = {
   notas: string | null;
   fotos: number;
   portadaId: number | null;
+  /** La primera foto mientras se sube. */
+  fotoLocal: string | null;
   /** Momento en que se registró y del último cambio, según el servidor. */
   creadoEn: string;
   actualizadoEn: string;
@@ -85,8 +90,11 @@ export function estadoDe(a: Articulo): Estado {
 /** Lo que tienes: ni vendido ni descartado. */
 export const sinVender = (a: Articulo) => !a.fechaVenta && !a.fechaDescartado;
 
+/** Se registró sin señal: el servidor todavía no le da su código. */
+export const sinCodigo = (a: Articulo) => a.id < 0;
+
 /** 42 → "R-0042": va al final del anuncio para relacionar anuncio, venta e inventario. */
-export const codigoDe = (id: number) => `R-${String(id).padStart(4, '0')}`;
+export const codigoDe = (id: number) => (id < 0 ? 'Por guardar' : `R-${String(id).padStart(4, '0')}`);
 
 /** Lo que gastaste en él además de comprarlo: envío, reparación… */
 export const gastosDe = (a: Articulo) => a.envio + a.otrosGastos;
@@ -160,6 +168,9 @@ export type OperacionApi = {
   envio_mxn: number;
   otros_gastos_mxn: number;
   precio_publicado: number | null;
+  /** Estos dos faltan en las copias viejas del celular. */
+  precio_aprobado?: number | null;
+  enlace_anuncio?: string | null;
   fecha_publicado: string | null;
   fecha_apartado: string | null;
   precio_venta: number | null;
@@ -170,6 +181,8 @@ export type OperacionApi = {
   notas: string | null;
   fotos: number;
   portada_id: number | null;
+  /** Solo en el celular. */
+  foto_local?: string;
   creado_en: string;
   actualizado_en: string;
 };
@@ -193,8 +206,10 @@ export function articuloDeApi(o: OperacionApi): Articulo {
     lugarCompra: o.lugar_compra,
     envio: o.envio_mxn,
     otrosGastos: o.otros_gastos_mxn,
+    precioAprobado: o.precio_aprobado ?? null,
     precioPublicado: o.precio_publicado,
     fechaPublicado: o.fecha_publicado,
+    enlaceAnuncio: o.enlace_anuncio ?? null,
     fechaApartado: o.fecha_apartado,
     precioVenta: o.precio_venta,
     fechaVenta: o.fecha_venta,
@@ -204,6 +219,7 @@ export function articuloDeApi(o: OperacionApi): Articulo {
     notas: o.notas,
     fotos: o.fotos,
     portadaId: o.portada_id,
+    fotoLocal: o.foto_local ?? null,
     creadoEn: o.creado_en,
     actualizadoEn: o.actualizado_en,
   };

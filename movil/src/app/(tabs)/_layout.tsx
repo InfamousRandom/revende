@@ -9,9 +9,7 @@ export default function SeccionesLayout() {
       {/* Lista oculta que solo registra las rutas; la barra visible es BarraInferior. */}
       <TabList style={{ display: 'none' }}>
         <TabTrigger name="inventario" href="/" />
-        <TabTrigger name="buscar" href="/buscar" />
         <TabTrigger name="ventas" href="/ventas" />
-        <TabTrigger name="estadisticas" href="/estadisticas" />
       </TabList>
       <BarraInferior />
     </Tabs>

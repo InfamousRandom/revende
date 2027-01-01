@@ -4,11 +4,13 @@ import { StyleSheet, View } from 'react-native';
 
 import { CamposVenta, type Venta } from '@/components/campos-venta';
 import { ElegirFecha } from '@/components/elegir-fecha';
+import { ElegirEstado } from '@/components/estado-articulo';
 import { Campo, EntradaTexto } from '@/components/formulario';
 import { CampoPesos } from '@/components/hoja';
 import { PantallaFormulario, PantallaInterior, regresar } from '@/components/pantalla';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
+import { comoEsta, estadoParaGuardar } from '@/datos/ajustes';
 import { useArticulo, useArticulos, useGuardar, type Cambios } from '@/datos/articulos';
 import { codigoDe, nombreCategoria, type Articulo } from '@/datos/tipos';
 
@@ -45,6 +47,8 @@ function Formulario({ articulo }: { articulo: Articulo }) {
   const [antes] = useState(() => ({ ...datosDe(articulo), venta: ventaDe(articulo) }));
   const [d, setD] = useState<Datos>(antes);
   const [venta, setVenta] = useState(antes.venta);
+  const [estadoAntes] = useState(() => comoEsta(articulo));
+  const [estado, setEstado] = useState(estadoAntes);
   const { ocupado, error, guardar } = useGuardar(articulo.id, regresar);
   const poner = (campo: keyof Datos) => (v: string) => setD((x) => ({ ...x, [campo]: v }));
   const vendido = articulo.fechaVenta !== null;
@@ -62,7 +66,7 @@ function Formulario({ articulo }: { articulo: Articulo }) {
     const cambio = (campo: keyof Datos) => d[campo].trim() !== antes[campo].trim();
     const texto = (campo: keyof Datos) => d[campo].trim() || null;
 
-    const c: Cambios = {};
+    const c: Cambios = estado === estadoAntes ? {} : estadoParaGuardar(articulo, estado);
     if ((['nombre', 'modelo', 'marca', 'categoria'] as const).some(cambio)) {
       c.producto = { nombre: d.nombre.trim(), modelo: texto('modelo'), marca: texto('marca'), categoria: texto('categoria') };
       // El modelo ya no es el que dijo el código ni la etiqueta: lo confirma Pablo.
@@ -113,6 +117,8 @@ function Formulario({ articulo }: { articulo: Articulo }) {
       <Campo etiqueta="Categoría">
         <EntradaTexto etiqueta="Categoría" valor={d.categoria} onCambio={poner('categoria')} placeholder="Ej. Consolas" />
       </Campo>
+
+      <ElegirEstado titulo="¿Cómo está?" valor={estado} onCambio={setEstado} />
 
       <CampoPesos etiqueta="¿Cuánto pagaste?" valor={d.precioCompra} onCambio={poner('precioCompra')} />
       {d.precioCompra ? (

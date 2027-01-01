@@ -3,7 +3,7 @@
  * texto: la búsqueda se sigue confirmando con la lupa, para no gastar búsquedas por error.
  */
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
-import { Mic, MicOff } from 'lucide-react-native';
+import { Mic, MicOff } from '@/components/iconos';
 import { useState } from 'react';
 import { Pressable, StyleSheet } from 'react-native';
 

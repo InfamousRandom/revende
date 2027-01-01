@@ -110,6 +110,8 @@ export function olvidarCopia() {
   void borrarCopia(ARCHIVO);
 }
 
+/** Fuera de una pantalla. */
+export const operacionesGuardadas = () => estado.operaciones;
 export function useSincronia(): Sincronia {
   return useSyncExternalStore(
     (o) => {

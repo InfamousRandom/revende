@@ -3,8 +3,8 @@
 // pesos con su fuente. No gasta SerpApi. La app busca primero en su guía guardada (guia-pokemon.js); esto
 // es el respaldo mientras no la tiene.
 import { anotar } from './anotar.js';
-import { verFotos } from './reconocer.js';
-import { json, normalizar, objetoDe } from './util.js';
+import { sumarUso, usoDeHoy, verFotos } from './reconocer.js';
+import { json, listaDe, normalizar, objetoDe, recuadroDe } from './util.js';
 
 const API = 'https://api.tcgdex.net/v2/en/cards';
 const MAXIMO = 12;
@@ -118,12 +118,15 @@ Responde SOLO JSON: {"nombre":"","numero":"","total":"","expansion":""}`;
 
 export function leerPokemon(respuesta) {
   const o = objetoDe(respuesta);
-  if (!o) return null;
+  return o && { carta: aCarta(o) };
+}
+
+function aCarta(o) {
   const nombre = limpio(o.nombre);
   // A veces manda "199/165" completo en el número.
   const [numero, total = ''] = String(o.numero ?? '').split('/').map((x) => x.replace(/[^0-9a-zA-Z?!]/g, '').slice(0, 10));
-  if (!nombre) return { carta: null };
-  return { carta: { nombre, numero, total: total || String(o.total ?? '').replace(/[^0-9a-zA-Z]/g, '').slice(0, 6), expansion: limpio(o.expansion) || null } };
+  if (!nombre) return null;
+  return { nombre, numero, total: total || String(o.total ?? '').replace(/[^0-9a-zA-Z]/g, '').slice(0, 6), expansion: limpio(o.expansion) || null };
 }
 
 const CARTA = {
@@ -133,8 +136,42 @@ const CARTA = {
   leer: leerPokemon,
 };
 
-/** POST /api/cartas/foto → { carta: { nombre, numero, total, expansion } | null }. El precio se busca en la guía. */
+// Cámara en vivo: varias cartas en una sola foto, cada una con su lugar.
+const CAMPOS_VARIAS = { nombre: texto, numero: texto, total: texto, recuadro: { type: 'ARRAY', items: { type: 'INTEGER' }, minItems: 4, maxItems: 4 } };
+const PREGUNTA_VARIAS = `La foto muestra una o varias cartas coleccionables de Pokemon. Para CADA carta lee lo que trae impreso:
+- nombre: el nombre de la carta en INGLES, con su terminacion si la tiene (ex, EX, GX, V, VMAX, VSTAR). Si esta en otro idioma, da el nombre oficial en ingles.
+- numero: el numero de coleccion, abajo en una esquina. De "199/165" es "199"; de "TG03/TG30" es "TG03"; de una promocional es el codigo completo, como "SWSH149".
+- total: lo que va despues de la diagonal ("165"), o "" si no hay.
+- recuadro: [ymin,xmin,ymax,xmax] de la carta completa, de 0 a 1000.
+No adivines el numero: si no se lee, deja "". Si no hay cartas de Pokemon, responde la lista vacia.
+Responde SOLO JSON: {"cartas":[{"nombre":"","numero":"","total":"","recuadro":[0,0,0,0]}]}`;
+
+export const leerVariasPokemon = (respuesta) =>
+  listaDe(respuesta)
+    ?.map((o) => {
+      const carta = aCarta(o);
+      return carta && { nombre: carta.nombre, numero: carta.numero, total: carta.total, recuadro: recuadroDe(o.recuadro) };
+    })
+    .filter(Boolean)
+    .slice(0, 12) ?? null;
+
+const CARTAS = {
+  version: 'pokemon-varias1',
+  pregunta: () => PREGUNTA_VARIAS,
+  esquema: () => ({ type: 'OBJECT', required: ['cartas'], properties: { cartas: { type: 'ARRAY', items: { type: 'OBJECT', required: Object.keys(CAMPOS_VARIAS), properties: CAMPOS_VARIAS } } } }),
+  leer: leerVariasPokemon,
+  mientras: (env) => usoDeHoy(env).catch(() => null),
+};
+
+/**
+ * POST /api/cartas/foto → { carta: { nombre, numero, total, expansion } | null }. El precio se busca en la guía.
+ * Con `?varias=1` (cámara en vivo) → { cartas: [{ nombre, numero, total, recuadro }], uso }.
+ */
 export async function leerFotoPokemon(request, env) {
+  if (new URL(request.url).searchParams.has('varias')) {
+    const r = await verFotos(request, env, CARTAS);
+    return r.error ?? json({ ok: true, cartas: r.valor, proveedor: r.proveedor, cache: r.cache, uso: sumarUso(await r.mientras, r.usos) });
+  }
   const r = await verFotos(request, env, CARTA);
   return r.error ?? json({ ok: true, carta: r.valor.carta, proveedor: r.proveedor, cache: r.cache });
 }

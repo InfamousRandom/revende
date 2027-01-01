@@ -21,11 +21,17 @@ export function cuandoSeRechaceElCodigo(fn: (() => void) | null) {
   alRechazarCodigo = fn;
 }
 
-export async function llamar<T>(ruta: string, opciones: RequestInit = {}, codigo?: string): Promise<Respuesta<T>> {
+/** `espera`: milisegundos antes de darlo por perdido, como si no hubiera señal. */
+type Opciones = RequestInit & { espera?: number };
+
+export async function llamar<T>(ruta: string, { espera = 90_000, ...opciones }: Opciones = {}, codigo?: string): Promise<Respuesta<T>> {
   const clave = codigo ?? (await leerCodigo());
+  const corte = new AbortController();
+  const reloj = setTimeout(() => corte.abort(), espera);
   try {
     const r = await fetch(`${API_URL}${ruta}`, {
       ...opciones,
+      signal: corte.signal,
       headers: { ...(opciones.headers ?? {}), ...(clave ? { [ENCABEZADO_DISPOSITIVO]: clave } : {}) },
     });
     const cuerpo = await r.json().catch(() => null);
@@ -36,6 +42,8 @@ export async function llamar<T>(ruta: string, opciones: RequestInit = {}, codigo
     return { ok: true, datos: cuerpo as T };
   } catch {
     return { ok: false, status: 0, error: 'No hay conexión con el servidor. Revisa tu internet.' };
+  } finally {
+    clearTimeout(reloj);
   }
 }
 
@@ -80,6 +88,9 @@ export function leerOperacion(id: number) {
 
 /** Campos en el formato del Worker (snake_case). Solo se mandan los que cambian. */
 export type CambiosOperacion = Partial<{
+  enlace_anuncio: string | null;
+  /** En cuánto decidió venderlo, antes de publicarlo: es el precio que ve Muse. */
+  precio_aprobado: number | null;
   producto_id: number;
   condicion: string | null;
   precio_compra: number | null;
@@ -102,8 +113,8 @@ export type CambiosOperacion = Partial<{
 }>;
 
 /** Con la misma `clave_unica` se guarda una sola vez, aunque el envío se repita. */
-export function crearOperacion(datos: CambiosOperacion & { producto_id: number; clave_unica: string }) {
-  return llamar<{ operacion: OperacionApi }>('/api/operaciones', conJson('POST', datos));
+export function crearOperacion(datos: CambiosOperacion & { producto_id: number; clave_unica: string }, espera?: number) {
+  return llamar<{ operacion: OperacionApi }>('/api/operaciones', { ...conJson('POST', datos), espera });
 }
 
 export type DatosProducto = {
@@ -115,8 +126,8 @@ export type DatosProducto = {
 };
 
 /** `producto`: con el mismo nombre corrige ese producto en todos tus artículos; con otro, solo cambia este artículo. */
-export function actualizarOperacion(id: number, cambios: CambiosOperacion & { producto?: DatosProducto }) {
-  return llamar<{ operacion: OperacionApi }>(`/api/operaciones/${id}`, conJson('PATCH', cambios));
+export function actualizarOperacion(id: number, cambios: CambiosOperacion & { producto?: DatosProducto }, espera?: number) {
+  return llamar<{ operacion: OperacionApi }>(`/api/operaciones/${id}`, { ...conJson('PATCH', cambios), espera });
 }
 
 export function borrarOperacion(id: number) {
@@ -124,8 +135,8 @@ export function borrarOperacion(id: number) {
 }
 
 /** Si ya hay uno con ese nombre o ese código de barras, regresa ese. */
-export function crearProducto(datos: DatosProducto) {
-  return llamar<{ producto: Producto }>('/api/productos', conJson('POST', datos));
+export function crearProducto(datos: DatosProducto, espera?: number) {
+  return llamar<{ producto: Producto }>('/api/productos', { ...conJson('POST', datos), espera });
 }
 
 /** Qué cambió de un artículo, cuándo y quién lo cambió: { precio_publicado: [900, 850] } es antes y después. */
@@ -196,8 +207,9 @@ export function listarFotos(operacionId: number) {
   return llamar<{ fotos: Foto[] }>(`/api/operaciones/${operacionId}/fotos`);
 }
 
-export async function subirFoto(operacionId: number, uri: string, tipo?: string) {
-  return llamar<{ foto: Foto }>(`/api/operaciones/${operacionId}/fotos`, {
+/** Con la misma `clave` se guarda una sola vez. */
+export async function subirFoto(operacionId: number, uri: string, tipo?: string, clave?: string) {
+  return llamar<{ foto: Foto }>(`/api/operaciones/${operacionId}/fotos${clave ? `?clave=${clave}` : ''}`, {
     method: 'POST',
     headers: { 'Content-Type': tipo ?? tipoDeFoto(uri) },
     body: await bytesDeFoto(uri),
@@ -391,6 +403,7 @@ export type ReferenciasApi = {
     todo: { n: number; mediana: number; min: number; max: number } | null;
     dias_mediana: number | null;
   };
+  marketplace?: MarketplaceApi | null;
 };
 
 /** Lo que ya vendiste de este artículo (tu historial en D1, gratis). */
@@ -412,11 +425,64 @@ export type ValorArticuloApi = {
   fecha: string | null;
   /** Último precio medio de usados en eBay; se actualiza cada noche. */
   medio: MedioApi | null;
+  marketplace?: MarketplaceApi | null;
 };
+/** En cuánto se anuncia ese modelo en Marketplace, según lo que encontró Muse. */
+export type MarketplaceApi = { precio: number; minimo: number; maximo: number; cuantos: number; fecha: string };
 
 /** Lo que vale hoy cada artículo sin vender: precio publicado, precio medio y última mediana de usados en Google. No gasta búsquedas. */
 export function valorInventario() {
   return llamar<{ articulos: ValorArticuloApi[] }>('/api/valor-inventario');
+}
+
+// ---------- Avisos y Muse ----------
+
+export type PropuestaDeMuse = {
+  que: 'vendido' | 'apartado' | 'modelo' | 'precio';
+  cambios: CambiosOperacion & { producto?: DatosProducto };
+  /** Lo que escribió Muse: por qué lo propone. */
+  nota?: string;
+};
+type DeAviso = { id: number; creado_en: string; operacion_id: number | null; nombre: string | null };
+export type AvisoApi = DeAviso &
+  (
+    | { tipo: 'dias'; dias: number; datos: object }
+    | { tipo: 'precio'; datos: { antes: number; ahora: number } }
+    | { tipo: 'propuesta'; datos: PropuestaDeMuse }
+    | { tipo: 'ventas'; datos: { cuantas: number } }
+  );
+
+export function leerAvisos() {
+  return llamar<{ avisos: AvisoApi[] }>('/api/avisos');
+}
+
+/** La lista de ventas que mandó Muse, para revisarla. */
+export function leerListaDeAviso(id: number) {
+  return llamar<{ aviso: { datos: { texto: string }; cerrado_en: string | null } }>(`/api/avisos/${id}`);
+}
+
+/** Con 'si' se aplica lo que propuso Muse; `cambios` es lo que Pablo corrigió al confirmarlo. */
+export function contestarAviso(id: number, respuesta: 'visto' | 'si' | 'no', cambios?: CambiosOperacion) {
+  return llamar<{ operacion: OperacionApi | null }>(`/api/avisos/${id}`, conJson('POST', { respuesta, cambios }));
+}
+
+export type ConexionesApi = {
+  /** La que se le da a Muse. */
+  direccion: string;
+  conexiones: { id: string; nombre: string; desde: string }[];
+  ultimo_uso: string | null;
+};
+export function leerConexiones() {
+  return llamar<ConexionesApi>('/api/conector');
+}
+
+/** Código de un solo uso con el que Pablo autoriza a Muse. */
+export function pedirCodigoDeConexion() {
+  return llamar<{ direccion: string; codigo: string; vence: string }>('/api/conector', { method: 'POST' });
+}
+
+export function desconectar(id: string) {
+  return llamar<ConexionesApi>(`/api/conector/${id}`, { method: 'DELETE' });
 }
 
 // ---------- Gastos del mes ----------
@@ -465,6 +531,14 @@ export function bajarGuiaPokemon(tengo: string | null) {
 /** IA gratuita: nombre en inglés y número de la carta de la foto. null si no es una carta Pokémon. */
 export function leerFotoPokemon(uri: string) {
   return mandarFotos<{ carta: { nombre: string; numero: string; total: string; expansion: string | null } | null }>('/api/cartas/foto', [uri]);
+}
+
+type Recuadro = [number, number, number, number] | null;
+export type CartaVista = { nombre: string; numero: string; total: string; recuadro: Recuadro };
+
+/** Cámara en vivo: todas las cartas de la foto con su lugar, en una sola consulta. */
+export function leerCartasEnVivo(uri: string) {
+  return mandarFotos<{ cartas: CartaVista[]; uso: ReconocimientoApi['uso'] }>('/api/cartas/foto', [uri], ['varias=1', 'nueva=1']);
 }
 
 /** Respaldo mientras no hay guía en el celular: TCGdex (precios de TCGplayer en dólares) + tipo de cambio. Gratis. */
@@ -519,6 +593,14 @@ export type PreciosDeportiva = {
 /** IA gratuita: qué tarjeta es, por sus fotos (frente y reverso). null si no es una tarjeta deportiva. */
 export function identificarDeportiva(uris: string[]) {
   return mandarFotos<{ tarjeta: TarjetaDeportiva | null }>('/api/deportivas', uris);
+}
+
+/** Una tarjeta en la cámara en vivo. El número y el año solo vienen si se ve el reverso o la etiqueta de la funda. */
+export type DeportivaVista = TarjetaDeportiva & { lado: 'frente' | 'reverso'; enFunda: boolean; recuadro: Recuadro };
+
+/** Cámara en vivo: todas las tarjetas de la foto con su lugar, en una sola consulta. */
+export function leerDeportivasEnVivo(uri: string) {
+  return mandarFotos<{ tarjetas: DeportivaVista[]; uso: ReconocimientoApi['uso'] }>('/api/deportivas', [uri], ['varias=1', 'nueva=1']);
 }
 
 /** Lo que piden hoy en eBay, separado por versión y calificación. Gratis: no gasta SerpApi. */
@@ -603,6 +685,9 @@ export type AjustesApi = {
   dias_cache: number;
   /** Cámara en vivo: 1 = toma la foto sola, 0 = solo con el botón. */
   captura_automatica: number;
+  /** Días publicado y cambio del precio medio (%) a partir de los que se avisa. */
+  avisar_dias: number;
+  avisar_cambio: number;
 };
 
 export function leerAjustes() {

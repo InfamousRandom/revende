@@ -1,22 +1,26 @@
 import { router } from 'expo-router';
 import * as Sharing from 'expo-sharing';
-import { Activity, ChevronRight, FileDown, Minus, Plus } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, Switch, TextInput, View } from 'react-native';
 
+import { IrA } from '@/components/fila';
 import { MensajeError } from '@/components/formulario';
+import { Activity, FileDown, FileUp, Link2, Minus, Plus } from '@/components/iconos';
 import { PantallaInterior } from '@/components/pantalla';
+import { Plegable } from '@/components/plegable';
 import { ThemedText } from '@/components/themed-text';
-import { Boton, Tarjeta, TituloTarjeta } from '@/components/ui';
+import { Tarjeta } from '@/components/ui';
 import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
-import { aplicarAjuste, cambiarAjuste, mandar, precioParaPublicar, SIN_ESTADO, useAjustes, useGuardadoDeAjustes } from '@/datos/ajustes';
+import { aplicarAjuste, cambiarAjuste, mandar, useAjustes, useGuardadoDeAjustes } from '@/datos/ajustes';
 import { descargar, leerEstado, type AjustesApi, type FuenteApi } from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
 import { haceCuanto, pesos } from '@/datos/formato';
+import { usePreferencias } from '@/datos/preferencias';
+import { activarAvisos, HAY_AVISOS } from '@/datos/tarea-avisos';
 import { NOMBRE_CONDICION } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
-type ClavePorcentaje = Exclude<keyof AjustesApi, 'regla_publicar' | 'dias_cache' | 'captura_automatica'>;
+type ClavePorcentaje = Extract<keyof AjustesApi, `porcentaje_${string}`>;
 const ESTADOS: [ClavePorcentaje, string][] = [
   ['porcentaje_sellado', NOMBRE_CONDICION.sellado],
   ['porcentaje_como_nuevo', NOMBRE_CONDICION.como_nuevo],
@@ -31,102 +35,100 @@ const INCLUYE: [ClavePorcentaje, string][] = [
 const PORCENTAJE = { minimo: -90, maximo: 200, paso: 5 };
 const REGLA = { minimo: -50, maximo: 50, paso: 5 };
 const DIAS = { minimo: 1, maximo: 30, paso: 1 };
+const DIAS_PARADO = { minimo: 1, maximo: 180, paso: 5 };
+const CAMBIO = { minimo: 5, maximo: 90, paso: 5 };
 const EJEMPLO = 1000;
+const ejemplo = (porcentaje: number) => `${pesos(EJEMPLO)} → ${pesos(aplicarAjuste(EJEMPLO, porcentaje) ?? 0)}`;
 
 /** Los cambios se guardan solos. */
 export default function Ajustes() {
-  const theme = useTheme();
   const ajustes = useAjustes();
   const guardado = useGuardadoDeAjustes();
+  const { avisos } = usePreferencias();
   const { sonDeEjemplo } = useArticulos();
+  const [sinPermiso, setSinPermiso] = useState(false);
 
-  const porcentaje = ([clave, nombre]: [ClavePorcentaje, string]) => {
-    const queda = aplicarAjuste(EJEMPLO, ajustes[clave]);
-    return (
-      <Contador
-        key={clave}
-        nombre={nombre}
-        unidad="%"
-        valor={ajustes[clave]}
-        limites={PORCENTAJE}
-        detalle={ajustes[clave] ? `${pesos(EJEMPLO)} → ${pesos(queda ?? 0)}` : 'No cambia'}
-        onCambio={(n) => cambiarAjuste(clave, n)}
-      />
-    );
-  };
+  const porcentaje = ([clave, nombre]: [ClavePorcentaje, string]) => (
+    <Contador
+      key={clave}
+      nombre={nombre}
+      unidad="%"
+      valor={ajustes[clave]}
+      limites={PORCENTAJE}
+      detalle={ajustes[clave] ? ejemplo(ajustes[clave]) : 'No cambia'}
+      onCambio={(n) => cambiarAjuste(clave, n)}
+    />
+  );
+  const puestos = [...ESTADOS, ...INCLUYE].filter(([clave]) => ajustes[clave]).length;
 
   return (
     <PantallaInterior titulo="Ajustes">
       {/* También en Android: la pantalla ya no se encoge sola cuando sale el teclado. */}
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
-          <Tarjeta style={{ gap: Spacing.md }}>
-            <TituloTarjeta texto="Cuánto cambia el precio medio" ayuda="Según cómo está el artículo y qué trae. Los porcentajes se suman." />
-            {ESTADOS.map(porcentaje)}
-            <View style={[styles.linea, { backgroundColor: theme.borde }]} />
-            {INCLUYE.map(porcentaje)}
-          </Tarjeta>
-
-          <Tarjeta style={{ gap: Spacing.md }}>
-            <TituloTarjeta
-              texto="En cuánto publicar"
-              ayuda="Al publicar, la app ya trae este precio puesto y tú lo apruebas o lo cambias. Sale del precio medio, ajustado a cómo está el artículo."
-            />
+          <Tarjeta style={styles.tarjeta}>
             <Contador
-              nombre="Precio medio"
+              nombre="Precio para publicar"
               unidad="%"
               valor={ajustes.regla_publicar}
               limites={REGLA}
-              detalle={ajustes.regla_publicar ? `${pesos(EJEMPLO)} → ${pesos(precioParaPublicar(EJEMPLO, SIN_ESTADO, ajustes)?.precio ?? 0)}` : 'Igual al precio medio'}
+              detalle={ajustes.regla_publicar ? `Medio ${ejemplo(ajustes.regla_publicar)}` : 'Igual al precio medio'}
               onCambio={(n) => cambiarAjuste('regla_publicar', n)}
             />
-          </Tarjeta>
-
-          <Tarjeta style={{ gap: Spacing.md }}>
-            <TituloTarjeta texto="Si eBay no contesta" ayuda="Se usa el último precio medio guardado, si no es más viejo que esto." />
-            <Contador
-              nombre="Días que sirve"
-              unidad={ajustes.dias_cache === 1 ? 'día' : 'días'}
-              valor={ajustes.dias_cache}
-              limites={DIAS}
-              onCambio={(n) => cambiarAjuste('dias_cache', n)}
-            />
-          </Tarjeta>
-
-          <Tarjeta style={styles.enlace}>
-            <View style={{ flex: 1, gap: Spacing.xs }}>
-              <ThemedText type="cuerpoFuerte">Captura automática</ThemedText>
+            <Plegable titulo="Según cómo está" detalle={puestos ? `${puestos} de ${ESTADOS.length + INCLUYE.length} cambian el precio medio` : 'Hoy no cambia el precio medio'}>
+              {ESTADOS.map(porcentaje)}
+              {INCLUYE.map(porcentaje)}
               <ThemedText type="chico" themeColor="textoSecundario">
-                En la cámara en vivo, toma la foto sola cuando la imagen está quieta y nítida. Apagada, solo con el botón.
+                Si aplican varios, se suman.
               </ThemedText>
-            </View>
-            <Switch
-              accessibilityLabel="Captura automática"
-              value={ajustes.captura_automatica === 1}
-              onValueChange={(si) => cambiarAjuste('captura_automatica', si ? 1 : 0)}
-              trackColor={{ true: theme.primario, false: theme.borde }}
-              thumbColor="#FFFFFF"
+            </Plegable>
+            <Plegable titulo="Si eBay no contesta" detalle={`Sirve el precio guardado de hasta ${ajustes.dias_cache} ${ajustes.dias_cache === 1 ? 'día' : 'días'}`}>
+              <Contador
+                nombre="Días que sirve"
+                unidad={ajustes.dias_cache === 1 ? 'día' : 'días'}
+                valor={ajustes.dias_cache}
+                limites={DIAS}
+                onCambio={(n) => cambiarAjuste('dias_cache', n)}
+              />
+            </Plegable>
+          </Tarjeta>
+
+          <Tarjeta style={styles.tarjeta}>
+            <Interruptor
+              nombre="Captura automática"
+              detalle="En la cámara en vivo, toma la foto sola cuando la imagen está nítida."
+              valor={ajustes.captura_automatica === 1}
+              onCambio={(si) => cambiarAjuste('captura_automatica', si ? 1 : 0)}
             />
           </Tarjeta>
 
-          {sonDeEjemplo ? null : <Respaldo />}
+          <Tarjeta style={styles.tarjeta}>
+            <Interruptor
+              nombre="Avisos en el celular"
+              detalle={HAY_AVISOS ? 'Lo que lleva mucho publicado, cambió de precio o Muse te propone.' : 'Solo en el celular.'}
+              valor={avisos && HAY_AVISOS}
+              apagado={!HAY_AVISOS}
+              onCambio={(si) => void activarAvisos(si).then((listo) => setSinPermiso(!listo))}
+            />
+            {sinPermiso ? <MensajeError error="Para avisarte, permite las notificaciones de Revende en los ajustes del celular." /> : null}
+            <Contador
+              nombre="Lleva publicado"
+              unidad={ajustes.avisar_dias === 1 ? 'día' : 'días'}
+              valor={ajustes.avisar_dias}
+              limites={DIAS_PARADO}
+              onCambio={(n) => cambiarAjuste('avisar_dias', n)}
+            />
+            <Contador
+              nombre="Cambia de precio"
+              unidad="%"
+              valor={ajustes.avisar_cambio}
+              limites={CAMBIO}
+              detalle="Hacia arriba o abajo"
+              onCambio={(n) => cambiarAjuste('avisar_cambio', n)}
+            />
+          </Tarjeta>
 
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Estado de las fuentes"
-            onPress={() => router.push('/estado')}
-            style={({ pressed }) => ({ opacity: pressed ? 0.7 : 1 })}>
-            <Tarjeta style={styles.enlace}>
-              <Activity size={IconSize.md} color={theme.textoSecundario} />
-              <View style={{ flex: 1 }}>
-                <ThemedText type="cuerpoFuerte">Estado de las fuentes</ThemedText>
-                <ThemedText type="chico" themeColor="textoSecundario">
-                  Qué está fallando y cuántas búsquedas quedan
-                </ThemedText>
-              </View>
-              <ChevronRight size={IconSize.md} color={theme.textoTenue} />
-            </Tarjeta>
-          </Pressable>
+          {sonDeEjemplo ? null : <TusDatos />}
 
           <View aria-live="polite">
             {guardado === 'pendiente' ? (
@@ -147,8 +149,9 @@ export default function Ajustes() {
   );
 }
 
-/** Cuándo fue la última copia automática y, si Pablo quiere una suya, el archivo para guardarlo donde quiera. */
-function Respaldo() {
+/** Muse, traer ventas, el respaldo y cómo están las fuentes. */
+function TusDatos() {
+  const { muse } = usePreferencias();
   const [ultimo, setUltimo] = useState<FuenteApi | null>(null);
   const [preparando, setPreparando] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +166,7 @@ function Respaldo() {
   }, []);
 
   const guardarCopia = async () => {
+    if (preparando) return;
     setPreparando(true);
     setError(null);
     try {
@@ -174,25 +178,44 @@ function Respaldo() {
       setPreparando(false);
     }
   };
+  const respaldo = !ultimo
+    ? 'También se guarda sola cada noche en tu servidor'
+    : ultimo.situacion === 'falla'
+      ? `La automática falló${ultimo.falla ? ` ${haceCuanto(ultimo.falla)}` : ''}`
+      : ultimo.bien
+        ? `La automática de cada noche: ${haceCuanto(ultimo.bien)}`
+        : 'La automática de cada noche todavía no se hace';
 
   return (
-    <Tarjeta style={{ gap: Spacing.md }}>
-      <TituloTarjeta texto="Respaldo" ayuda="Cada noche se guarda sola una copia de todos tus datos en tu servidor." />
-      {ultimo ? (
-        <ThemedText type="chico" themeColor={ultimo.situacion === 'falla' ? 'peligro' : 'texto'}>
-          {ultimo.bien ? `La última: ${haceCuanto(ultimo.bien)}` : 'Todavía no se hace la primera'}
-          {ultimo.situacion === 'falla' && ultimo.falla ? `. Falló ${haceCuanto(ultimo.falla)}: ${ultimo.error}` : ''}.
-        </ThemedText>
-      ) : null}
-      <Boton
-        texto={preparando ? 'Preparando…' : 'Guardar una copia en el celular'}
-        variante="secundario"
-        Icono={FileDown}
-        ocupado={preparando}
-        onPress={() => void guardarCopia()}
-      />
+    <Tarjeta style={styles.tarjeta}>
+      <IrA primero Icono={Link2} texto={muse ? 'Muse' : 'Conectar con Muse'} detalle={muse ? 'Conectado' : 'Para que lleve tus anuncios al día'} onPress={() => router.push('/muse')} />
+      <IrA Icono={FileUp} texto="Traer ventas de una lista" detalle="De Excel, de Muse o de una copia" onPress={() => router.push('/importar')} />
+      <IrA Icono={FileDown} texto={preparando ? 'Preparando…' : 'Guardar una copia en el celular'} detalle={respaldo} onPress={() => void guardarCopia()} />
       <MensajeError error={error} />
+      <IrA Icono={Activity} texto="Estado de las fuentes" detalle="Qué está fallando y cuántas búsquedas quedan" onPress={() => router.push('/estado')} />
     </Tarjeta>
+  );
+}
+
+function Interruptor({ nombre, detalle, valor, apagado = false, onCambio }: { nombre: string; detalle: string; valor: boolean; apagado?: boolean; onCambio: (si: boolean) => void }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.contador}>
+      <View style={{ flex: 1 }}>
+        <ThemedText type="cuerpoFuerte">{nombre}</ThemedText>
+        <ThemedText type="chico" themeColor="textoSecundario">
+          {detalle}
+        </ThemedText>
+      </View>
+      <Switch
+        accessibilityLabel={nombre}
+        disabled={apagado}
+        value={valor}
+        onValueChange={onCambio}
+        trackColor={{ true: theme.primario, false: theme.borde }}
+        thumbColor="#FFFFFF"
+      />
+    </View>
   );
 }
 
@@ -233,15 +256,15 @@ function Contador({
     <View style={{ gap: Spacing.xs }}>
       <View style={styles.contador}>
         <View style={{ flex: 1 }}>
-          <ThemedText>{nombre}</ThemedText>
+          <ThemedText type="cuerpoFuerte">{nombre}</ThemedText>
           {detalle ? (
-            <ThemedText type="chico" themeColor="textoTenue">
+            <ThemedText type="chico" themeColor="textoSecundario">
               {detalle}
             </ThemedText>
           ) : null}
         </View>
-        <Mover etiqueta={`Bajar ${nombre}`} Icono={Minus} apagado={valor <= minimo} onPress={() => mover(-paso)} />
-        <View style={[styles.numero, { borderColor: mal ? theme.peligro : theme.borde, backgroundColor: theme.fondo }]}>
+        <View style={[styles.numero, { borderColor: mal ? theme.peligro : theme.superficieAlta, backgroundColor: theme.superficieAlta }]}>
+          <Mover etiqueta={`Bajar ${nombre}`} Icono={Minus} apagado={valor <= minimo} onPress={() => mover(-paso)} />
           <TextInput
             accessibilityLabel={`${nombre}, en ${unidad === '%' ? 'porcentaje' : 'días'}`}
             value={texto ?? String(valor)}
@@ -255,8 +278,8 @@ function Contador({
           <ThemedText type="chico" themeColor="textoTenue">
             {unidad}
           </ThemedText>
+          <Mover etiqueta={`Subir ${nombre}`} Icono={Plus} apagado={valor >= maximo} onPress={() => mover(paso)} />
         </View>
-        <Mover etiqueta={`Subir ${nombre}`} Icono={Plus} apagado={valor >= maximo} onPress={() => mover(paso)} />
       </View>
       {mal ? (
         <ThemedText type="chico" accessibilityRole="alert" style={{ color: theme.peligro }}>
@@ -275,7 +298,7 @@ function Mover({ etiqueta, Icono, apagado, onPress }: { etiqueta: string; Icono:
       accessibilityLabel={etiqueta}
       disabled={apagado}
       onPress={onPress}
-      style={({ pressed }) => [styles.mover, { backgroundColor: theme.superficieAlta, opacity: apagado ? 0.4 : pressed ? 0.6 : 1 }]}>
+      style={({ pressed }) => [styles.mover, { opacity: apagado ? 0.3 : pressed ? 0.5 : 1 }]}>
       <Icono size={IconSize.sm} color={theme.texto} />
     </Pressable>
   );
@@ -287,18 +310,19 @@ const styles = StyleSheet.create({
     paddingBottom: Spacing.xxl,
     gap: Spacing.lg,
   },
-  linea: {
-    height: StyleSheet.hairlineWidth,
+  tarjeta: {
+    gap: Spacing.sm,
+    paddingVertical: Spacing.sm,
   },
   contador: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.sm,
+    minHeight: TocableMinimo + 12,
   },
   mover: {
-    width: TocableMinimo,
+    width: 44,
     height: TocableMinimo,
-    borderRadius: Radius.pildora,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -307,23 +331,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     minHeight: TocableMinimo,
-    minWidth: 76,
     borderWidth: 1,
-    borderRadius: Radius.md,
-    paddingHorizontal: Spacing.sm,
+    borderRadius: Radius.pildora,
   },
   entrada: {
-    width: 40,
+    width: 32,
     minHeight: TocableMinimo,
     padding: 0,
     textAlign: 'center',
     fontFamily: Fonts.seminegrita,
     fontSize: 16,
-  },
-  enlace: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
   },
   guardado: {
     minHeight: TocableMinimo,

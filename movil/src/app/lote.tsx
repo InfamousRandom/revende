@@ -1,35 +1,40 @@
-import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { Barcode, ChevronRight, Layers, Plus, Trash2, X } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Calculadora, useCuenta } from '@/components/calculadora';
 import { ElegirModelo } from '@/components/elegir-modelo';
+import { Fila, FotoDeFila, IrA } from '@/components/fila';
 import { BotonGuardar } from '@/components/formulario';
 import { CampoPesos, Hoja } from '@/components/hoja';
+import { Barcode, Layers, Plus, Trash2 } from '@/components/iconos';
+import { BarraSuperior, regresar } from '@/components/pantalla';
 import { PantallaVacia } from '@/components/pantalla-vacia';
 import { ThemedText } from '@/components/themed-text';
-import { AvisoEjemplo, Boton, Destacado, Tarjeta } from '@/components/ui';
-import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { AvisoEjemplo, BarraDeAcciones, Boton, BotonRedondo } from '@/components/ui';
+import { Spacing } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { hoy, useArticulos } from '@/datos/articulos';
-import { precioDeReventa, repartirLote } from '@/datos/decision';
 import { buscar, buscarEjemplo, recordarModelo } from '@/datos/busqueda';
+import { precioDeReventa, repartirLote } from '@/datos/decision';
 import { pesos } from '@/datos/formato';
-import { subirFotos } from '@/datos/fotos';
+import { guardarFotos } from '@/datos/cola';
 import { actualizarElemento, busquedasEstimadas, quitarDelLote, useLote, vaciarLote, type ElementoLote } from '@/datos/lote';
+import { abrirCamara } from '@/datos/preferencias';
 import { useTheme } from '@/hooks/use-theme';
 
+/** Cuántos se buscan a la vez: más rápido, sin saturar el servidor. */
+const A_LA_VEZ = 3;
+const agregar = () => abrirCamara({ reemplazar: true, modo: 'foto', tipo: 'aparatos', lote: '1' });
 /** Precio de reventa de un artículo del lote (tus ventas, lo que viste publicado o usados). Nunca inventado. */
-function reventa(e: ElementoLote): { precio: number; fuente: string } | null {
-  return e.resultado ? precioDeReventa(e.resultado) : null;
-}
+const reventa = (e: ElementoLote) => (e.resultado ? precioDeReventa(e.resultado) : null);
 
+/** Varios artículos que se compran juntos: cuánto valen entre todos y cuánto pagar como máximo. */
 export default function Lote() {
   const theme = useTheme();
   const lista = useLote();
-  const { sonDeEjemplo, registrar, refrescar } = useArticulos();
+  const { sonDeEjemplo, registrar } = useArticulos();
   const [comprando, setComprando] = useState(false);
   const [pagado, setPagado] = useState('');
   // Si algo falla a la mitad: lo que ya se guardó, para repartir entre lo que falta solo el resto.
@@ -37,47 +42,44 @@ export default function Lote() {
   const [registrando, setRegistrando] = useState(false);
   const [errorCompra, setErrorCompra] = useState<string | null>(null);
   const [restantes, setRestantes] = useState<number | null>(null);
-  const [buscando, setBuscando] = useState(false);
-  const [ganancia, setGanancia] = useState('300');
-  const [piden, setPiden] = useState('');
   const cancelado = useRef(false);
   const [porConfirmar, setPorConfirmar] = useState<string | null>(null);
 
+  const verCuota = () => void api.cuota().then((r) => r.ok && setRestantes(r.datos.restantes));
   useEffect(() => {
-    if (sonDeEjemplo) return;
-    void api.cuota().then((r) => r.ok && setRestantes(r.datos.restantes));
+    if (!sonDeEjemplo) verCuota();
   }, [sonDeEjemplo]);
 
   const pendientes = lista.filter((e) => e.estado === 'pendiente');
+  const buscando = lista.some((e) => e.estado === 'buscando');
+  const conResultado = lista.filter((e) => e.estado === 'listo' && e.resultado);
+  const precios = conResultado.map((e) => reventa(e)?.precio ?? null);
+  const conPrecio = precios.filter((p) => p !== null);
+  const sinConfirmar = conResultado.filter((e) => !e.resultado!.verificado);
   const estimadas = busquedasEstimadas(lista);
-  const listos = lista.filter((e) => e.estado === 'listo');
-  const conPrecio = listos.map((e) => ({ e, v: reventa(e) })).filter((x) => x.v);
-  const valorTotal = conPrecio.reduce((s, x) => s + (x.v?.precio ?? 0), 0);
-  const gananciaPorArticulo = Number(ganancia) || 0;
-  const maximoTotal = conPrecio.reduce((s, x) => s + Math.max(0, (x.v?.precio ?? 0) - gananciaPorArticulo), 0);
-  const pidenNum = Number(piden) || 0;
+  const cuenta = useCuenta(
+    conPrecio.length ? { precio: conPrecio.reduce((s, p) => s + p, 0), fuente: `Suma de ${conPrecio.length} de ${lista.length} (tus ventas o usados en Google)` } : null,
+    conResultado.length ? 'Ninguno tiene precio de usado: escríbelo' : 'Sale al buscar los precios',
+  );
 
   const buscarTodo = async () => {
-    setBuscando(true);
     cancelado.current = false;
-    // Uno por uno, para no gastar de golpe y poder parar.
-    for (const e of pendientes) {
-      if (cancelado.current) break;
-      actualizarElemento(e.id, { estado: 'buscando' });
-      try {
-        const resultado = sonDeEjemplo ? await buscarEjemplo(e.entrada) : await buscar(e.entrada);
-        actualizarElemento(e.id, { estado: 'listo', resultado });
-      } catch (err) {
-        actualizarElemento(e.id, { estado: 'error', error: err instanceof Error ? err.message : 'No se encontró' });
+    const cola = [...pendientes];
+    const atender = async () => {
+      for (let e = cola.shift(); e && !cancelado.current; e = cola.shift()) {
+        actualizarElemento(e.id, { estado: 'buscando' });
+        try {
+          actualizarElemento(e.id, { estado: 'listo', resultado: await (sonDeEjemplo ? buscarEjemplo(e.entrada) : buscar(e.entrada)) });
+        } catch (err) {
+          actualizarElemento(e.id, { estado: 'error', error: err instanceof Error ? err.message : 'No se encontró' });
+        }
       }
-    }
-    setBuscando(false);
-    if (!sonDeEjemplo) void api.cuota().then((r) => r.ok && setRestantes(r.datos.restantes));
+    };
+    await Promise.all(Array.from({ length: A_LA_VEZ }, atender));
+    if (!sonDeEjemplo) verCuota();
   };
 
-  const sinConfirmar = listos.filter((e) => e.resultado && !e.resultado.verificado).length;
   const eligiendo = lista.find((e) => e.id === porConfirmar)?.resultado;
-
   // Igual que en Resultado: el mismo nombre se confirma; otro distinto vuelve a buscar precios.
   const elegirModelo = async (nombre: string) => {
     const e = lista.find((x) => x.id === porConfirmar);
@@ -99,11 +101,8 @@ export default function Lote() {
     }
   };
 
-  const cerrar = () => router.back();
-
   // Al comprar el lote, cada artículo queda registrado con su parte de lo pagado (según lo que vale).
-  const conResultado = listos.filter((e) => e.resultado);
-  const partes = repartirLote(Math.max(0, Number(pagado) - yaRepartido), conResultado.map((e) => reventa(e)?.precio ?? null));
+  const partes = repartirLote(Math.max(0, Number(pagado) - yaRepartido), precios);
   const registrarLote = async () => {
     const total = Number(pagado);
     setRegistrando(true);
@@ -125,10 +124,7 @@ export default function Lote() {
         setRegistrando(false);
         return setErrorCompra(`${r.nombre}: ${hecho.error}`);
       }
-      if (!sonDeEjemplo && r.foto) {
-        await subirFotos(hecho.datos.id, [r.foto]);
-        await refrescar(hecho.datos.id);
-      }
+      if (!sonDeEjemplo && r.foto) await guardarFotos(hecho.datos.id, [r.foto]);
       // Lo ya registrado sale del lote, por si algo falla a la mitad.
       quitarDelLote(e.id);
       setYaRepartido((n) => n + partes[i]);
@@ -140,217 +136,119 @@ export default function Lote() {
   };
 
   return (
-    <SafeAreaView style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <View style={styles.barraSuperior}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Cerrar"
-          onPress={cerrar}
-          style={({ pressed }) => [styles.circular, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
-          <X size={IconSize.md} color={theme.texto} />
-        </Pressable>
-        <ThemedText type="cuerpoFuerte">Lote ({lista.length})</ThemedText>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Agregar más al lote"
-          onPress={() => router.replace('/capturar')}
-          style={({ pressed }) => [styles.circular, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
-          <Plus size={IconSize.md} color={theme.texto} />
-        </Pressable>
-      </View>
+    <SafeAreaView edges={['top']} style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
+      <BarraSuperior titulo={lista.length ? `Lote de ${lista.length}` : 'Lote'} cerrar>
+        {lista.length ? <BotonRedondo etiqueta="Agregar otro al lote" Icono={Plus} onPress={agregar} /> : null}
+      </BarraSuperior>
 
-      {!lista.length ? (
-        <>
-          <PantallaVacia
-            Icono={Layers}
-            titulo="El lote está vacío"
-            texto="En la cámara elige LOTE y toma una foto o lee el código de cada artículo. Luego buscamos todos juntos."
-          />
-          <View style={styles.margen}>
-            <Boton texto="Ir a la cámara" onPress={() => router.replace('/capturar')} />
-          </View>
-        </>
-      ) : (
-        <ScrollView contentContainerStyle={styles.contenido}>
+      {lista.length ? (
+        <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
           {sonDeEjemplo ? <AvisoEjemplo /> : null}
-
-          {pendientes.length ? (
-            <Tarjeta style={{ gap: Spacing.sm }}>
-              <ThemedText type="cuerpoFuerte">
-                Buscar {pendientes.length} {pendientes.length === 1 ? 'artículo' : 'artículos'}
-              </ThemedText>
-              <ThemedText themeColor="textoSecundario">
-                Puede gastar hasta {estimadas} {estimadas === 1 ? 'búsqueda' : 'búsquedas'} de tu cuota
-                {restantes != null ? ` (te quedan ${restantes} este mes)` : ''}. Lo ya buscado en las últimas 24 h no se cobra.
-              </ThemedText>
-              {restantes != null && estimadas > restantes ? (
-                <ThemedText type="chico" style={{ color: theme.peligro }}>
-                  No te alcanzan las búsquedas para todo el lote; se buscará hasta donde alcance.
-                </ThemedText>
-              ) : null}
-              {buscando ? (
-                <Boton texto="Parar" variante="secundario" onPress={() => (cancelado.current = true)} />
-              ) : (
-                <Boton texto="Buscar precios" onPress={buscarTodo} />
-              )}
-            </Tarjeta>
-          ) : null}
-
-          {listos.length ? (
-            <Tarjeta style={{ gap: Spacing.md }}>
-              <ThemedText type="cuerpoFuerte">Cuentas del lote</ThemedText>
-              <View style={{ gap: 2 }}>
-                <ThemedText themeColor="textoSecundario">Lo podrías revender en</ThemedText>
-                <ThemedText type="titulo" style={{ color: theme.dinero }}>
-                  {conPrecio.length ? pesos(valorTotal) : 'Sin datos'}
-                </ThemedText>
-                <ThemedText type="chico" themeColor="textoTenue">
-                  Suma de {conPrecio.length} de {listos.length} artículos con precio (tus ventas o usados en Google Shopping).
-                </ThemedText>
-              </View>
-              <CampoPesos etiqueta="Ganancia que buscas por artículo" valor={ganancia} onCambio={setGanancia} />
-              <CampoPesos etiqueta="¿Cuánto piden por todo el lote?" valor={piden} onCambio={setPiden} />
-              <View style={[styles.maximo, { backgroundColor: theme.superficieAlta }]}>
-                <ThemedText themeColor="textoSecundario">Paga como máximo</ThemedText>
-                <ThemedText type="titulo" style={{ color: !conPrecio.length ? theme.textoTenue : maximoTotal > 0 ? theme.dinero : theme.peligro }}>
-                  {!conPrecio.length ? '—' : maximoTotal > 0 ? pesos(maximoTotal) : 'No alcanza'}
-                </ThemedText>
-                {pidenNum > 0 && maximoTotal > 0 ? (
-                  <ThemedText type="cuerpoFuerte" style={{ color: pidenNum <= maximoTotal ? theme.dinero : theme.peligro }}>
-                    {pidenNum <= maximoTotal
-                      ? `${pesos(maximoTotal - pidenNum)} menos que tu máximo`
-                      : `${pesos(pidenNum - maximoTotal)} más que tu máximo`}
-                  </ThemedText>
-                ) : null}
-              </View>
-              {sinConfirmar ? (
-                <ThemedText themeColor="textoSecundario">
-                  {sinConfirmar === 1 ? 'Falta confirmar el modelo de 1 artículo' : `Falta confirmar el modelo de ${sinConfirmar} artículos`} para registrar el
-                  lote. Sus precios son provisionales.
-                </ThemedText>
-              ) : null}
-              {conResultado.length && !sinConfirmar && !pendientes.length && !buscando && !lista.some((e) => e.estado === 'buscando') ? (
-                <Boton
-                  texto="Compré el lote"
-                  onPress={() => {
-                    setPagado(piden);
-                    setErrorCompra(null);
-                    setComprando(true);
-                  }}
-                />
-              ) : null}
-            </Tarjeta>
-          ) : null}
-
-          {lista.map((e) => (
-            <FilaLote key={e.id} e={e} onConfirmar={() => setPorConfirmar(e.id)} />
-          ))}
-
-          <Hoja visible={Boolean(eligiendo)} titulo="Confirma el modelo" onCerrar={() => setPorConfirmar(null)}>
-            {eligiendo ? <ElegirModelo r={eligiendo} onElegir={elegirModelo} /> : null}
-          </Hoja>
-
-          <Hoja visible={comprando} titulo="Registrar el lote" onCerrar={() => setComprando(false)}>
-            <CampoPesos etiqueta="¿Cuánto pagaste por todo?" valor={pagado} onCambio={setPagado} autoFocus />
-            <ThemedText type="chico" themeColor="textoSecundario">
-              {conResultado.every((e) => reventa(e))
-                ? 'Se reparte según lo que vale cada artículo:'
-                : 'Algunos no tienen precio de reventa, así que se reparte en partes iguales:'}
-            </ThemedText>
-            <View style={{ gap: Spacing.xs }}>
-              {conResultado.map((e, i) => (
-                <View key={e.id} style={styles.parte}>
-                  <ThemedText type="chico" numberOfLines={1} style={{ flex: 1 }}>
-                    {e.resultado?.nombre}
-                  </ThemedText>
-                  <ThemedText type="cuerpoFuerte">{Number(pagado) > 0 ? pesos(partes[i]) : '—'}</ThemedText>
-                </View>
-              ))}
-            </View>
-            {listos.length + pendientes.length < lista.length ? (
-              <ThemedText type="chico" themeColor="textoTenue">
-                Los artículos que no se encontraron no se registran.
-              </ThemedText>
-            ) : null}
-            <BotonGuardar
-              texto={`Registrar ${conResultado.length} ${conResultado.length === 1 ? 'artículo' : 'artículos'}`}
-              falta={Number(pagado) > 0 ? null : 'Escribe cuánto pagaste por el lote.'}
-              error={errorCompra}
-              ocupado={registrando}
-              onPress={registrarLote}
-            />
-          </Hoja>
-
-          <Boton
-            texto="Vaciar el lote"
-            variante="secundario"
+          <Calculadora {...cuenta} deLote />
+          <View>
+            {lista.map((e) => (
+              <FilaLote key={e.id} e={e} onConfirmar={() => setPorConfirmar(e.id)} />
+            ))}
+          </View>
+          <IrA
+            primero
             Icono={Trash2}
+            texto="Vaciar el lote"
+            color="peligro"
             onPress={() => {
+              cancelado.current = true;
               vaciarLote();
-              router.back();
+              regresar();
             }}
           />
         </ScrollView>
+      ) : (
+        <PantallaVacia Icono={Layers} titulo="El lote está vacío" texto="Toma una foto o lee el código de cada artículo y buscamos todos juntos." />
       )}
+
+      {/* Un solo botón: lo que sigue. */}
+      {!lista.length ? (
+        <BarraDeAcciones>
+          <Boton texto="Abrir la cámara" onPress={agregar} />
+        </BarraDeAcciones>
+      ) : buscando ? (
+        <BarraDeAcciones pregunta={`Buscando. ${pendientes.length ? `Faltan ${pendientes.length}` : 'Ya casi'}…`}>
+          <Boton texto="Parar" variante="secundario" onPress={() => (cancelado.current = true)} />
+        </BarraDeAcciones>
+      ) : pendientes.length ? (
+        <BarraDeAcciones
+          pregunta={`Gasta hasta ${estimadas} ${estimadas === 1 ? 'búsqueda' : 'búsquedas'} de Google${restantes != null ? (estimadas > restantes ? ` y solo te quedan ${restantes}: se busca hasta donde alcance` : `. Te quedan ${restantes}`) : ''}.`}>
+          <Boton texto={pendientes.length === 1 ? 'Buscar su precio' : `Buscar los ${pendientes.length} precios`} onPress={() => void buscarTodo()} />
+        </BarraDeAcciones>
+      ) : sinConfirmar.length ? (
+        <BarraDeAcciones pregunta="Los precios son provisionales hasta que digas si es ese modelo.">
+          <Boton texto={sinConfirmar.length === 1 ? 'Confirmar 1 modelo' : `Confirmar ${sinConfirmar.length} modelos`} onPress={() => setPorConfirmar(sinConfirmar[0].id)} />
+        </BarraDeAcciones>
+      ) : conResultado.length ? (
+        <BarraDeAcciones>
+          <Boton
+            texto="Compré el lote"
+            onPress={() => {
+              setPagado(cuenta.piden);
+              setErrorCompra(null);
+              setComprando(true);
+            }}
+          />
+        </BarraDeAcciones>
+      ) : null}
+
+      <Hoja visible={Boolean(eligiendo)} titulo="¿Cuál es?" onCerrar={() => setPorConfirmar(null)}>
+        {eligiendo ? <ElegirModelo key={porConfirmar} r={eligiendo} onElegir={(n) => void elegirModelo(n)} /> : null}
+      </Hoja>
+
+      <Hoja visible={comprando} titulo="Registrar el lote" onCerrar={() => setComprando(false)}>
+        <CampoPesos etiqueta="¿Cuánto pagaste por todo?" valor={pagado} onCambio={setPagado} autoFocus />
+        <ThemedText type="chico" themeColor="textoSecundario">
+          {precios.every((p) => p !== null) ? 'Se reparte según lo que vale cada uno:' : 'Algunos no tienen precio, así que se reparte en partes iguales:'}
+        </ThemedText>
+        <View style={{ gap: Spacing.xs }}>
+          {conResultado.map((e, i) => (
+            <View key={e.id} style={styles.parte}>
+              <ThemedText type="chico" numberOfLines={1} style={{ flex: 1 }}>
+                {e.resultado?.nombre}
+              </ThemedText>
+              <ThemedText type="cuerpoFuerte">{Number(pagado) > 0 ? pesos(partes[i]) : '—'}</ThemedText>
+            </View>
+          ))}
+        </View>
+        {conResultado.length < lista.length ? (
+          <ThemedText type="chico" themeColor="textoSecundario">
+            Los que no se encontraron no se registran.
+          </ThemedText>
+        ) : null}
+        <BotonGuardar
+          texto={`Registrar ${conResultado.length} ${conResultado.length === 1 ? 'artículo' : 'artículos'}`}
+          falta={Number(pagado) > 0 ? null : 'Escribe cuánto pagaste por el lote.'}
+          error={errorCompra}
+          ocupado={registrando}
+          onPress={() => void registrarLote()}
+        />
+      </Hoja>
     </SafeAreaView>
   );
 }
 
 function FilaLote({ e, onConfirmar }: { e: ElementoLote; onConfirmar: () => void }) {
-  const theme = useTheme();
+  const { entrada, resultado: r, estado } = e;
   const v = reventa(e);
-  const r = e.resultado;
-
+  const foto = entrada.tipo === 'foto' ? entrada.uri : entrada.tipo === 'texto' ? (entrada.visto?.foto ?? null) : null;
+  const aproximado = estado === 'listo' && r && !r.verificado;
   return (
-    <View style={[styles.fila, { backgroundColor: theme.superficie }]}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={r ? `${r.nombre}, ${r.verificado ? 'ver detalle' : 'confirmar el modelo'}` : undefined}
-        disabled={!r}
-        onPress={() => (r?.verificado ? router.push({ pathname: '/resultado', params: { lote: e.id } }) : onConfirmar())}
-        style={({ pressed }) => [styles.filaDatos, { opacity: pressed ? 0.75 : 1 }]}>
-        {e.entrada.tipo === 'foto' ? (
-          <Image source={{ uri: e.entrada.uri }} style={styles.miniatura} contentFit="cover" />
-        ) : (
-          <View style={[styles.miniatura, styles.codigo, { backgroundColor: theme.superficieAlta }]}>
-            <Barcode size={IconSize.md} color={theme.textoSecundario} />
-          </View>
-        )}
-        <View style={{ flex: 1, gap: 2 }}>
-          <ThemedText type="cuerpoFuerte" numberOfLines={2}>
-            {r?.nombre ?? (e.entrada.tipo === 'codigo' ? `Código ${e.entrada.codigo}` : 'Foto')}
-          </ThemedText>
-          {e.estado === 'listo' && r && !r.verificado ? (
-            <>
-              <Destacado texto="APROXIMADO" />
-              <ThemedText type="chico" themeColor="textoSecundario">
-                Toca para confirmar el modelo
-              </ThemedText>
-            </>
-          ) : null}
-          {e.estado === 'listo' ? (
-            <ThemedText type="chico" themeColor="textoTenue">
-              {v ? `Reventa ${pesos(v.precio)} · ${v.fuente}` : 'Sin precio de usado'}
-            </ThemedText>
-          ) : e.estado === 'error' ? (
-            <ThemedText type="chico" style={{ color: theme.peligro }}>
-              {e.error}
-            </ThemedText>
-          ) : (
-            <ThemedText type="chico" themeColor="textoTenue">
-              {e.estado === 'buscando' ? 'Buscando…' : 'Pendiente'}
-            </ThemedText>
-          )}
-        </View>
-        {e.estado === 'buscando' ? <ActivityIndicator color={theme.primario} /> : null}
-        {r ? <ChevronRight size={IconSize.sm} color={theme.textoTenue} /> : null}
-      </Pressable>
-      {e.estado === 'pendiente' || e.estado === 'error' ? (
-        <Pressable accessibilityRole="button" accessibilityLabel="Quitar del lote" onPress={() => quitarDelLote(e.id)} style={styles.quitar}>
-          <Trash2 size={IconSize.sm} color={theme.textoTenue} />
-        </Pressable>
-      ) : null}
-    </View>
+    <Fila
+      imagen={<FotoDeFila uri={foto} Icono={entrada.tipo === 'codigo' ? Barcode : undefined} />}
+      titulo={r?.nombre ?? (entrada.tipo === 'codigo' ? `Código ${entrada.codigo}` : entrada.tipo === 'texto' ? entrada.consulta : 'Foto por identificar')}
+      detalle={aproximado ? 'Aproximado: toca para confirmarlo' : estado === 'error' ? e.error : estado === 'pendiente' ? 'Sin buscar' : v?.fuente}
+      colorDetalle={aproximado ? 'enlace' : estado === 'error' ? 'peligro' : 'textoSecundario'}
+      valor={v ? pesos(v.precio) : estado === 'listo' ? 'Sin datos' : null}
+      cargando={estado === 'buscando'}
+      onPress={r ? (r.verificado ? () => router.push({ pathname: '/resultado', params: { lote: e.id } }) : onConfirmar) : undefined}
+      onQuitar={estado === 'buscando' ? undefined : () => quitarDelLote(e.id)}
+    />
   );
 }
 
@@ -358,64 +256,14 @@ const styles = StyleSheet.create({
   contenedor: {
     flex: 1,
   },
-  barraSuperior: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.sm,
-  },
-  circular: {
-    width: TocableMinimo,
-    height: TocableMinimo,
-    borderRadius: Radius.pildora,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  margen: {
-    padding: Spacing.lg,
-  },
   contenido: {
     paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.xxl,
     gap: Spacing.lg,
   },
-  maximo: {
-    borderRadius: Radius.md,
-    padding: Spacing.md,
-    gap: 2,
-  },
   parte: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.md,
-  },
-  fila: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: Radius.md,
-  },
-  filaDatos: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    padding: Spacing.md,
-    minHeight: 72,
-  },
-  quitar: {
-    width: TocableMinimo,
-    height: TocableMinimo,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  miniatura: {
-    width: 52,
-    height: 52,
-    borderRadius: Radius.md,
-  },
-  codigo: {
-    alignItems: 'center',
-    justifyContent: 'center',
   },
 });

@@ -1,49 +1,55 @@
 /**
- * Cámara en vivo: varios aparatos a la vez, cada uno con su recuadro, en cuánto lo vendió Pablo y su precio medio.
+ * Cámara en vivo: varios aparatos, cartas Pokémon o tarjetas deportivas a la vez, cada uno con su recuadro, en cuánto lo
+ * vendió Pablo y su precio medio.
  * No manda video: solo una foto cuando la imagen está quieta (o con el botón), y el celular sigue los objetos.
  */
 import { Image } from 'expo-image';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { router, useFocusEffect, type ErrorBoundaryProps } from 'expo-router';
-import { Camera, CameraOff, Eraser, Flashlight, Package, X } from 'lucide-react-native';
+import { router, useFocusEffect, useLocalSearchParams, type ErrorBoundaryProps } from 'expo-router';
+import { Eraser, Flashlight, Layers, Package } from '@/components/iconos';
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, AppState, Pressable, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { GestureDetector, useTapGesture } from 'react-native-gesture-handler';
 import { useSharedValue } from 'react-native-reanimated';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { BarraCamara, BotonCamara, ControlesCamara, Globo, SinCamara, TextoGlobo } from '@/components/camara-comun';
 import { DetalleObjeto } from '@/components/detalle-objeto';
+import { DetalleTarjeta } from '@/components/detalle-tarjeta';
 import { Hoja } from '@/components/hoja';
-import { ModosCamara, type ModoCamara } from '@/components/modos-camara';
-import { PantallaVacia } from '@/components/pantalla-vacia';
-import { precioCorto, Recuadro, Seguro } from '@/components/recuadros';
+import { MarcaSeguro, precioCorto, Recuadro } from '@/components/recuadros';
 import { ThemedText } from '@/components/themed-text';
-import { Boton } from '@/components/ui';
-import { Colors, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
-import { cambiarAjuste, useAjustes } from '@/datos/ajustes';
+import { Colors, IconSize, Radius, Spacing } from '@/constants/theme';
+import { useAjustes } from '@/datos/ajustes';
 import { avisarDelCelular, avisarTiempos } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
 import { borrarFoto, despertarLector } from '@/datos/escaneo';
 import { pesos } from '@/datos/formato';
+import { pedirFotos } from '@/datos/fotos';
+import { agregarAlLote } from '@/datos/lote';
+import { esTipoVivo, faltaDe, type TipoVivo } from '@/datos/tarjetas-vivo';
 import {
+  cambiarTipo,
   codigoEnVivo,
   enLaToma,
   identificarFoto,
   leerEtiquetaDe,
   leerFotosDeHoy,
   marcasDe,
+  nombreCompleto,
   numeroDeFoto,
   referenciasGuardadas,
+  tipoActual,
   tocado,
   useToma,
   vaciarToma,
+  valorDe,
   verEscena,
   type Objeto,
   type Salida,
 } from '@/datos/toma';
 import { ultimaVenta } from '@/datos/ventas';
 import { usePermisoCamara } from '@/hooks/use-permiso-camara';
-import { useTheme } from '@/hooks/use-theme';
 import type { MandosCamara } from '@/vivo/camara';
 import { fallo, marcar, primerIntento, seCerroSola } from '@/vivo/cierre';
 import { SIN_POSICIONES, type Posiciones } from '@/vivo/lector';
@@ -56,7 +62,7 @@ const CamaraViva = lazy(cargarCamara);
 
 const C = Colors.dark;
 const BARRA = 56;
-const PANEL = 256;
+const PANEL = 264;
 /** Fotos que toma sola antes de preguntar si se sigue: que una cámara olvidada no gaste la cuota. */
 const MAX_SOLAS = 15;
 const MAX_VACIAS = 2;
@@ -64,7 +70,22 @@ const MAX_VACIAS = 2;
 const AL_ENTRAR = 200;
 const AL_REABRIR = 450;
 
+/** Cómo se le dice a lo que se busca. */
+const COSAS: Record<TipoVivo, { apunta: string; total: string }> = {
+  aparatos: { apunta: 'los aparatos', total: 'Total del lote' },
+  pokemon: { apunta: 'las cartas', total: 'Total de las cartas' },
+  deportivas: { apunta: 'las tarjetas', total: 'Total de las tarjetas' },
+};
+
+const TOMAR_FOTO = { texto: 'Mejor tomarle foto', onPress: () => router.replace('/capturar') };
+
 const avisar = (falla: string | null) => avisarDelCelular('camara-en-vivo', falla);
+
+/** Los milisegundos que van desde que se llamó. */
+function cronometro() {
+  const inicio = Date.now();
+  return () => Date.now() - inicio;
+}
 
 /** Cuánto tardó cada parte. Se ve en la pantalla de estado: en la computadora no se puede medir la cámara de verdad. */
 function decirTiempos(foto: number, { etiqueta, ia }: NonNullable<Salida['tardo']>, origen: string) {
@@ -77,9 +98,10 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
   return (
     <SinCamara
       titulo="La cámara en vivo no abrió"
-      texto="Puedes intentar otra vez o usar la cámara de siempre."
+      texto="Puedes intentar otra vez o tomarle foto."
       detalle={error.message}
       accion={{ texto: 'Reintentar', onPress: () => void retry() }}
+      otra={TOMAR_FOTO}
     />
   );
 }
@@ -189,7 +211,8 @@ export default function EnVivo() {
   const { permitida, boton: permitir } = usePermisoCamara();
   const { articulos, sonDeEjemplo } = useArticulos();
   const { captura_automatica } = useAjustes();
-  const { objetos, escena, fotosHoy } = useToma();
+  const { tipo, objetos: todos, escena, fotosHoy } = useToma();
+  const pedido = useLocalSearchParams<{ tipo?: string }>().tipo;
 
   const camara = useRef<MandosCamara>(null);
   const posiciones = useSharedValue<Posiciones>(SIN_POSICIONES);
@@ -216,9 +239,10 @@ export default function EnVivo() {
   const abierta = encendida && lista !== null;
   const automatica = captura_automatica === 1 && !pausa && etiquetaDe === null && !sonDeEjemplo && !sencilla;
   const control = useMemo(() => ({ auto: automatica, ocupada: ocupada || !abierta || detalle !== null }), [automatica, ocupada, abierta, detalle]);
-  const marcas = useMemo(() => marcasDe({ objetos, escena, fotosHoy: null }), [objetos, escena]);
+  const objetos = useMemo(() => todos.filter((o) => o.tipo === tipo), [todos, tipo]);
+  const marcas = useMemo(() => marcasDe({ objetos, escena }), [objetos, escena]);
   const vendi = useMemo(
-    () => new Map(objetos.map((o) => [o.id, o.familia || o.sinModelo ? null : ultimaVenta(articulos, o.nombre)])),
+    () => new Map(objetos.map((o) => [o.id, o.familia || o.sinModelo ? null : ultimaVenta(articulos, nombreCompleto(o), o.tipo !== 'aparatos')])),
     [objetos, articulos],
   );
 
@@ -232,6 +256,10 @@ export default function EnVivo() {
     void leerFotosDeHoy();
     void despertarLector();
   }, []);
+  useEffect(() => {
+    // La cámara todavía no se abre: no tiene fotos que olvidar.
+    if (esTipoVivo(pedido)) cambiarTipo(pedido);
+  }, [pedido]);
   useEffect(() => {
     if (!mensaje) return;
     const reloj = setTimeout(() => setMensaje(null), 5000);
@@ -268,12 +296,13 @@ export default function EnVivo() {
     }
     const de = etiquetaDe;
     const foto = de === null ? numeroDeFoto() : 0;
-    const inicio = Date.now();
+    const buscado = tipoActual();
+    const lleva = cronometro();
     let uri: string | null = null;
     try {
       const tomada = await camara.current.tomar(sencilla ? 0 : foto);
       uri = tomada.uri;
-      const enTomarla = Date.now() - inicio;
+      const enTomarla = lleva();
       setPaso('ia');
       const r: Salida = await (de !== null ? leerEtiquetaDe(de, uri) : identificarFoto(uri, foto, tomada.referencia));
 
@@ -286,6 +315,11 @@ export default function EnVivo() {
         return;
       }
       if (r.tardo) decirTiempos(enTomarla, r.tardo, tomada.origen);
+      if (tipoActual() !== buscado) {
+        // Se pidió otra cosa mientras contestaba: lo que se ve hay que mirarlo otra vez.
+        camara.current?.olvidar(foto);
+        return;
+      }
       if (r.que !== 'bien' && r.que !== 'sin-aparatos') camara.current?.olvidar(foto);
       if (r.que === 'bien') seguidas.current.vacias = 0;
       else if (r.que === 'sin-aparatos') seguidas.current.vacias++;
@@ -306,7 +340,8 @@ export default function EnVivo() {
   };
 
   const alLeerCodigo = async (codigo: string, lugar: Parameters<typeof codigoEnVivo>[1]) => {
-    if (sonDeEjemplo || detalle !== null) return;
+    // Las fundas de las tarjetas también traen códigos, pero no dicen cuál es.
+    if (sonDeEjemplo || detalle !== null || tipo !== 'aparatos') return;
     const para = etiquetaDe;
     const r = await codigoEnVivo(codigo, lugar, para);
     if (r.mensaje) decir(r.mensaje);
@@ -321,10 +356,35 @@ export default function EnVivo() {
     setPausa(null);
   };
 
-  const cambiarModo = (modo: ModoCamara) => {
+  const buscarOtraCosa = (nuevo: TipoVivo) => {
+    cambiarTipo(nuevo).forEach((foto) => camara.current?.olvidar(foto));
+    setEtiquetaDe(null);
+    setDetalle(null);
+    setMensaje(null);
+    seguir();
+  };
+
+  const irAFoto = (elegidas?: string[]) => {
     // Las dos cámaras no pueden estar abiertas a la vez: primero se cierra esta.
     setSaliendo(true);
-    setTimeout(() => router.replace({ pathname: '/capturar', params: { modo } }), 350);
+    setTimeout(() => router.replace({ pathname: '/capturar', params: { tipo, elegidas: elegidas && JSON.stringify(elegidas) } }), 350);
+  };
+  const deGaleria = async () => {
+    const { uris } = await pedirFotos('galeria', tipo === 'aparatos' ? 10 : tipo === 'deportivas' ? 2 : 1);
+    const [foto, ...otras] = uris;
+    if (!foto) return;
+    if (tipo === 'pokemon') return router.push({ pathname: '/buscar', params: { tipo, foto } });
+    if (tipo === 'deportivas') return router.push({ pathname: '/deportiva', params: { foto, extra: otras[0] ?? '' } });
+    // Con varias hay que decir si son del mismo artículo.
+    if (otras.length) return irAFoto([foto, ...otras]);
+    router.push({ pathname: '/resultado', params: { foto, desde: 'vivo' } });
+  };
+  /** Todo lo que se ve, como un lote: cuánto pagar por todo junto. */
+  const comoLote = () => {
+    for (const { nombre, marca, codigo, verificado, segunIa, familia, sinModelo, opciones, imagen } of ahora) {
+      agregarAlLote({ tipo: 'texto', consulta: nombre, visto: { marca, codigo, verificado, segunIa, familia, sinModelo, opciones, foto: imagen } });
+    }
+    router.push('/lote');
   };
 
   if (permitida === null) return <View style={styles.pantalla} />;
@@ -334,6 +394,7 @@ export default function EnVivo() {
         titulo="Permite usar la cámara"
         texto="La necesitamos para reconocer lo que tienes enfrente. No se graba video: solo se manda una foto a la vez para saber qué es."
         accion={permitir}
+        otra={{ texto: 'Elegir de la galería', onPress: () => void deGaleria() }}
       />
     );
   }
@@ -344,6 +405,7 @@ export default function EnVivo() {
         texto="Cierra otras apps que la estén usando e intenta otra vez."
         detalle={falla}
         accion={{ texto: 'Reintentar', onPress: reintentar }}
+        otra={TOMAR_FOTO}
       />
     );
   }
@@ -352,7 +414,8 @@ export default function EnVivo() {
   const altoCamara = Math.round(Math.min((width * 4) / 3, height - insets.top - insets.bottom - BARRA - PANEL));
   const anchoCamara = Math.round((altoCamara * 3) / 4);
   // Lo que le toca a cada objeto, en promedio: con poco espacio los letreros van cortos para no encimarse.
-  const compacto = anchoCamara / Math.sqrt(ahora.length || 1) < 175;
+  // Las tarjetas se acomodan pegadas unas a otras.
+  const compacto = anchoCamara / Math.sqrt(ahora.length || 1) < (tipo === 'aparatos' ? 175 : 220);
 
   const alTocar = (x: number, y: number) => {
     if (!abierta) return;
@@ -361,6 +424,17 @@ export default function EnVivo() {
     setEnfoque({ x, y });
     camara.current?.enfocar(x / anchoCamara, y / altoCamara);
   };
+
+  const { apunta } = COSAS[tipo];
+  // Lo que falta para saber cuáles son, si a alguna le falta.
+  const faltan = ahora.flatMap((o) => (o.deportiva ? (faltaDe(o.deportiva) ?? []) : o.carta && o.precio === 'sin-modelo' && !o.carta.opciones.length ? 'cerca' : []));
+  const queHacer = faltan.includes('reverso')
+    ? 'Voltea las tarjetas: atrás vienen el número y el año'
+    : faltan.includes('calificacion')
+      ? 'Enseña el frente de la funda: ahí viene la calificación'
+      : faltan.length
+        ? 'Acércate: no se alcanza a leer el número'
+        : null;
 
   const ayuda = !abierta
     ? intento > 1
@@ -377,34 +451,20 @@ export default function EnVivo() {
           ? `Acércate a la etiqueta o al código de barras de ${elDeEtiqueta.nombre} y toca el botón`
           : (pausa ??
             (ahora.length
-              ? null
+              ? queHacer
               : sencilla
-                ? 'Aquí no se pueden poner los recuadros. Apunta a los aparatos y toca el botón'
+                ? 'Aquí no se pueden poner los recuadros. Apunta y toca el botón'
                 : vista
                   ? 'Esta toma ya se revisó. Apunta a otra cosa o toca el botón para repetirla'
                   : !automatica
-                    ? 'Apunta a los aparatos y toca el botón'
+                    ? `Apunta a ${apunta} y toca el botón`
                     : aviso === 'borrosa'
                       ? 'Se ve borroso: aléjate un poco o busca más luz'
-                      : 'Apunta a los aparatos y mantén quieto el celular'))));
+                      : `Apunta a ${apunta} y mantén quieto el celular`))));
 
   return (
     <View style={[styles.pantalla, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
-      <View style={styles.barra}>
-        <Redondo etiqueta="Cerrar" Icono={X} onPress={() => router.back()} />
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={fotosHoy === null ? 'Fotos de hoy' : `${fotosHoy} fotos identificadas hoy`}
-          accessibilityHint="Mantén presionado para ver qué tan rápido va la cámara"
-          onLongPress={() => setVerMedida((v) => !v)}
-          style={styles.contador}>
-          <ThemedText type="chico" style={{ color: C.textoSecundario }}>
-            {fotosHoy === null ? 'Fotos de hoy: —' : `${fotosHoy} ${fotosHoy === 1 ? 'foto' : 'fotos'} hoy`}
-          </ThemedText>
-        </Pressable>
-        <View style={{ flex: 1 }} />
-        {lista?.linterna ? <Redondo etiqueta="Linterna" Icono={Flashlight} activo={linterna} onPress={() => setLinterna((v) => !v)} /> : null}
-      </View>
+      <BarraCamara tipo={tipo} onTipo={buscarOtraCosa} />
 
       <View style={[styles.camara, { width: anchoCamara, height: altoCamara }]}>
         {encendida ? (
@@ -470,6 +530,11 @@ export default function EnVivo() {
           {enfoque ? <View style={[styles.enfoque, { left: enfoque.x - 32, top: enfoque.y - 32 }]} /> : null}
         </Toques>
 
+        {lista?.linterna ? (
+          <View style={styles.linterna}>
+            <BotonCamara etiqueta="Linterna" Icono={Flashlight} activo={linterna} onPress={() => setLinterna((v) => !v)} />
+          </View>
+        ) : null}
         <View pointerEvents="box-none" style={styles.sobreImagen}>
           {verMedida && medida ? (
             <ThemedText type="etiqueta" style={styles.medida}>
@@ -477,21 +542,25 @@ export default function EnVivo() {
             </ThemedText>
           ) : null}
           {ayuda ? (
-            <View style={styles.globo} aria-live="polite">
+            <Globo>
               {ocupada || !abierta ? <ActivityIndicator size="small" color={C.fondo} /> : null}
-              <ThemedText type="chico" style={styles.textoGlobo}>
-                {ayuda}
-              </ThemedText>
+              <TextoGlobo texto={ayuda} />
               {elDeEtiqueta && !ocupada ? <Accion texto="Cancelar" onPress={() => setEtiquetaDe(null)} /> : null}
               {pausa && !ocupada && !mensaje && !elDeEtiqueta ? <Accion texto="Seguir" onPress={seguir} /> : null}
               {sencilla && abierta && !pausa && !ocupada && !mensaje && !elDeEtiqueta ? <Accion texto="Reintentar" onPress={reintentar} /> : null}
-            </View>
+            </Globo>
           ) : null}
         </View>
       </View>
 
       <View style={styles.panel}>
-        <Total objetos={ahora} />
+        <Total
+          objetos={ahora}
+          titulo={COSAS[tipo].total}
+          fotosHoy={fotosHoy}
+          onLote={tipo === 'aparatos' && ahora.length > 1 && !sonDeEjemplo ? comoLote : null}
+          onMedida={() => setVerMedida((v) => !v)}
+        />
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.lista} contentContainerStyle={styles.contenidoLista}>
           {ahora.map((o) => (
             <Ficha key={o.id} o={o} vendi={vendi.get(o.id)?.precio ?? null} onPress={() => setDetalle(o.id)} />
@@ -504,48 +573,29 @@ export default function EnVivo() {
           {antes.map((o) => (
             <Ficha key={o.id} o={o} vendi={vendi.get(o.id)?.precio ?? null} deAntes onPress={() => setDetalle(o.id)} />
           ))}
-          {objetos.length ? null : (
+          {objetos.length ? (
+            <BotonCamara etiqueta="Vaciar la lista" Icono={Eraser} onPress={vaciarToma} />
+          ) : (
             <ThemedText type="chico" style={{ color: C.textoSecundario }}>
-              Aquí aparece cada objeto con su precio medio.
+              Aquí aparece cada {tipo === 'pokemon' ? 'carta' : tipo === 'deportivas' ? 'tarjeta' : 'objeto'} con su precio medio.
             </ThemedText>
           )}
         </ScrollView>
-        <View style={styles.controles}>
-          <View style={styles.lado}>
-            {objetos.length ? <Redondo etiqueta="Vaciar la lista" Icono={Eraser} onPress={vaciarToma} /> : null}
-          </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={etiquetaDe === null ? 'Identificar lo que se ve' : 'Tomar foto de la etiqueta'}
-            aria-disabled={ocupada || !abierta}
-            disabled={ocupada || !abierta}
-            onPress={() => void tomar(false)}
-            style={({ pressed }) => [styles.disparador, { transform: [{ scale: pressed ? 0.94 : 1 }], opacity: ocupada || !abierta ? 0.5 : 1 }]}>
-            <View style={styles.disparadorInterior} />
-          </Pressable>
-          <View style={[styles.lado, { alignItems: 'flex-end' }]}>
-            {sencilla ? null : (
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityLabel="Captura automática"
-                aria-checked={captura_automatica === 1}
-                onPress={() => {
-                  seguir();
-                  cambiarAjuste('captura_automatica', captura_automatica ? 0 : 1);
-                }}
-                style={({ pressed }) => [styles.auto, captura_automatica ? { backgroundColor: C.destacado } : null, { opacity: pressed ? 0.7 : 1 }]}>
-                <ThemedText type="etiqueta" style={{ color: captura_automatica ? C.sobreDestacado : C.texto, textAlign: 'center' }}>
-                  {captura_automatica ? 'Auto: sí' : 'Auto: no'}
-                </ThemedText>
-              </Pressable>
-            )}
-          </View>
-        </View>
-        <ModosCamara actual="vivo" onCambio={cambiarModo} />
+        <ControlesCamara
+          modo="vivo"
+          onModo={() => irAFoto()}
+          tipo={tipo}
+          onGaleria={() => void deGaleria()}
+          onFoto={() => void tomar(false)}
+          etiquetaFoto={etiquetaDe === null ? 'Identificar lo que se ve' : 'Tomar foto de la etiqueta'}
+          lista={abierta && !ocupada}
+        />
       </View>
 
       <Hoja visible={elDetalle !== undefined && enfocada} titulo={elDetalle?.nombre ?? ''} onCerrar={() => setDetalle(null)}>
-        {elDetalle ? (
+        {elDetalle && elDetalle.tipo !== 'aparatos' ? (
+          <DetalleTarjeta key={elDetalle.id} o={elDetalle} venta={vendi.get(elDetalle.id) ?? null} onCerrar={() => setDetalle(null)} />
+        ) : elDetalle ? (
           <DetalleObjeto
             key={elDetalle.id}
             o={elDetalle}
@@ -577,34 +627,60 @@ function Toques({ onTocar, children }: { onTocar: (x: number, y: number) => void
   );
 }
 
-/** Suma de los precios medios de lo que se ve. */
-function Total({ objetos }: { objetos: Objeto[] }) {
-  const conPrecio = objetos.filter((o) => o.ebay?.rango);
-  const total = conPrecio.reduce((s, o) => s + o.ebay!.rango!.mediana, 0);
-  const provisional = conPrecio.some((o) => !o.verificado);
+/** Suma de los precios medios de lo que se ve. Un precio dudoso no se suma. */
+function Total({
+  objetos,
+  titulo,
+  fotosHoy,
+  onLote,
+  onMedida,
+}: {
+  objetos: Objeto[];
+  titulo: string;
+  fotosHoy: number | null;
+  /** Hacer las cuentas de todo lo que se ve; null si no aplica. */
+  onLote: (() => void) | null;
+  onMedida: () => void;
+}) {
+  const conPrecio = objetos.flatMap((o) => {
+    const v = o.precio === 'listo' ? valorDe(o) : null;
+    return v && !v.dudoso ? { medio: v.medio, provisional: !o.verificado || (v.min < v.max && o.carta !== null) } : [];
+  });
+  const total = conPrecio.reduce((s, v) => s + v.medio, 0);
+  const provisional = conPrecio.some((v) => v.provisional);
   const sinTotal = !objetos.length ? '—' : objetos.some((o) => o.precio === 'buscando') ? 'Buscando…' : 'Sin datos';
   return (
     <View style={styles.total} aria-live="polite">
-      <View style={{ flex: 1 }}>
-        <ThemedText type="cuerpoFuerte" style={{ color: C.texto }}>
-          Total del lote
+      <Pressable
+        accessibilityLabel={fotosHoy === null ? titulo : `${titulo}. ${fotosHoy} fotos identificadas hoy`}
+        accessibilityHint="Mantén presionado para ver qué tan rápido va la cámara"
+        onLongPress={onMedida}
+        style={{ flex: 1 }}>
+        <ThemedText type="cuerpoFuerte" numberOfLines={1} style={{ color: C.texto }}>
+          {titulo}
+          {fotosHoy === null ? null : (
+            <ThemedText type="etiqueta" style={{ color: C.textoSecundario }}>
+              {`   ${fotosHoy} ${fotosHoy === 1 ? 'foto' : 'fotos'} hoy`}
+            </ThemedText>
+          )}
         </ThemedText>
         <ThemedText type="etiqueta" numberOfLines={1} style={{ color: C.textoSecundario }}>
           {!objetos.length
             ? 'Suma del precio medio de lo que se ve'
             : `${conPrecio.length} de ${objetos.length} con precio medio${provisional ? ' · provisional' : ''}`}
         </ThemedText>
-      </View>
+      </Pressable>
       <ThemedText type="subtitulo" style={{ color: conPrecio.length ? C.dinero : C.textoTenue }}>
         {conPrecio.length ? pesos(total) : sinTotal}
       </ThemedText>
+      {onLote ? <BotonCamara etiqueta="Hacer las cuentas de todo el lote" Icono={Layers} onPress={onLote} /> : null}
     </View>
   );
 }
 
 /** Un objeto en la lista de abajo; hace lo mismo que tocarlo en la imagen. */
 function Ficha({ o, vendi, deAntes = false, onPress }: { o: Objeto; vendi: number | null; deAntes?: boolean; onPress: () => void }) {
-  const { principal } = precioCorto(o);
+  const { principal, hay } = precioCorto(o);
   return (
     <Pressable
       accessibilityRole="button"
@@ -620,28 +696,15 @@ function Ficha({ o, vendi, deAntes = false, onPress }: { o: Objeto; vendi: numbe
       )}
       <View style={{ flexShrink: 1, gap: 2 }}>
         <View style={styles.fichaNombre}>
-          <Seguro verificado={o.verificado !== null} />
+          <MarcaSeguro verificado={o.verificado !== null} />
           <ThemedText type="etiqueta" numberOfLines={1} style={{ color: C.texto, flexShrink: 1 }}>
             {o.nombre}
           </ThemedText>
         </View>
-        <ThemedText type="chico" numberOfLines={1} style={{ color: o.ebay?.rango ? C.dinero : C.textoSecundario }}>
+        <ThemedText type="chico" numberOfLines={1} style={{ color: hay ? C.dinero : C.textoSecundario }}>
           {principal}
         </ThemedText>
       </View>
-    </Pressable>
-  );
-}
-
-function Redondo({ etiqueta, Icono, activo = false, onPress }: { etiqueta: string; Icono: typeof X; activo?: boolean; onPress: () => void }) {
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={etiqueta}
-      aria-pressed={activo}
-      onPress={onPress}
-      style={({ pressed }) => [styles.redondo, { backgroundColor: activo ? C.texto : C.superficieAlta, opacity: pressed ? 0.6 : 1 }]}>
-      <Icono size={IconSize.md} color={activo ? C.fondo : C.texto} />
     </Pressable>
   );
 }
@@ -656,48 +719,10 @@ function Accion({ texto, onPress }: { texto: string; onPress: () => void }) {
   );
 }
 
-function SinCamara({ titulo, texto, detalle, accion }: { titulo: string; texto: string; detalle?: string; accion: { texto: string; onPress: () => void } }) {
-  const theme = useTheme();
-  return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.fondo }}>
-      <PantallaVacia Icono={CameraOff} titulo={titulo} texto={texto} />
-      <View style={{ padding: Spacing.lg, gap: Spacing.md }}>
-        <Boton texto={accion.texto} Icono={Camera} onPress={accion.onPress} />
-        <Boton texto="Usar la cámara de siempre" variante="secundario" onPress={() => router.replace('/capturar')} />
-        <Boton texto="Cerrar" variante="secundario" onPress={() => router.back()} />
-        {detalle ? (
-          <ThemedText type="etiqueta" selectable numberOfLines={6} style={{ color: theme.textoSecundario, textAlign: 'center' }}>
-            Detalle: {detalle}
-          </ThemedText>
-        ) : null}
-      </View>
-    </SafeAreaView>
-  );
-}
-
 const styles = StyleSheet.create({
   pantalla: {
     flex: 1,
     backgroundColor: '#000000',
-  },
-  barra: {
-    height: BARRA,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.md,
-  },
-  redondo: {
-    width: TocableMinimo,
-    height: TocableMinimo,
-    borderRadius: Radius.pildora,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  contador: {
-    minHeight: TocableMinimo,
-    justifyContent: 'center',
-    paddingHorizontal: Spacing.sm,
   },
   camara: {
     alignSelf: 'center',
@@ -711,6 +736,11 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderRadius: Radius.md,
     borderColor: '#FFFFFF',
+  },
+  linterna: {
+    position: 'absolute',
+    top: Spacing.sm,
+    right: Spacing.sm,
   },
   sobreImagen: {
     position: 'absolute',
@@ -726,21 +756,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm,
     borderRadius: Radius.sm,
     overflow: 'hidden',
-  },
-  globo: {
-    maxWidth: '92%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.sm,
-    borderRadius: Radius.lg,
-    backgroundColor: 'rgba(245,247,251,0.94)',
-  },
-  textoGlobo: {
-    flexShrink: 1,
-    color: C.fondo,
-    textAlign: 'center',
   },
   accion: {
     minHeight: 36,
@@ -790,37 +805,5 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.xs,
-  },
-  controles: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.xl,
-  },
-  lado: {
-    width: 88,
-  },
-  disparador: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    borderWidth: 4,
-    borderColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  disparadorInterior: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: '#FFFFFF',
-  },
-  auto: {
-    minHeight: TocableMinimo,
-    minWidth: 80,
-    justifyContent: 'center',
-    borderRadius: Radius.pildora,
-    backgroundColor: C.superficieAlta,
-    paddingHorizontal: Spacing.md,
   },
 });

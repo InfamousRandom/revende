@@ -1,59 +1,38 @@
-import { router } from 'expo-router';
 import { TabTrigger, type TabTriggerSlotProps } from 'expo-router/ui';
-import { ChartColumn, Package, Plus, ReceiptText, Search, type LucideIcon } from 'lucide-react-native';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Package, ReceiptText, ScanLine, type LucideIcon } from '@/components/iconos';
 import { ThemedText } from '@/components/themed-text';
-import { IconSize, Spacing, TocableMinimo } from '@/constants/theme';
+import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { abrirCamara } from '@/datos/preferencias';
 import { useTheme } from '@/hooks/use-theme';
 
-type Seccion = { name: string; href: '/' | '/buscar' | '/ventas' | '/estadisticas'; etiqueta: string; Icono: LucideIcon };
-
-const IZQUIERDA: Seccion[] = [
-  { name: 'inventario', href: '/', etiqueta: 'Inventario', Icono: Package },
-  { name: 'buscar', href: '/buscar', etiqueta: 'Buscar', Icono: Search },
-];
-const DERECHA: Seccion[] = [
-  { name: 'ventas', href: '/ventas', etiqueta: 'Ventas', Icono: ReceiptText },
-  { name: 'estadisticas', href: '/estadisticas', etiqueta: 'Estadísticas', Icono: ChartColumn },
-];
-
-/** Barra de 5: cuatro secciones y el botón ＋ al centro, que abre la cámara encima. */
+/** Lo que tienes, lo que vendiste y, al centro, lo que más se usa: escanear. */
 export function BarraInferior() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
 
   return (
-    <View
-      style={[
-        styles.barra,
-        { backgroundColor: theme.fondo, borderTopColor: theme.borde, paddingBottom: Math.max(insets.bottom, Spacing.sm) },
-      ]}>
-      {IZQUIERDA.map((s) => (
-        <TabTrigger key={s.name} name={s.name} href={s.href} asChild>
-          <BotonSeccion etiqueta={s.etiqueta} Icono={s.Icono} />
-        </TabTrigger>
-      ))}
+    <View style={[styles.barra, { backgroundColor: theme.fondo, borderTopColor: theme.borde, paddingBottom: Math.max(insets.bottom, Spacing.sm) }]}>
+      <TabTrigger name="inventario" href="/" asChild>
+        <BotonSeccion etiqueta="Inventario" Icono={Package} />
+      </TabTrigger>
 
-      <View style={styles.centro}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Agregar artículo con la cámara"
-          onPress={() => router.push('/capturar')}
-          style={({ pressed }) => [
-            styles.botonMas,
-            { backgroundColor: theme.primario, transform: [{ scale: pressed ? 0.95 : 1 }] },
-          ]}>
-          <Plus size={IconSize.lg} color={theme.sobrePrimario} strokeWidth={2.5} />
-        </Pressable>
-      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Escanear con la cámara"
+        onPress={() => abrirCamara()}
+        style={({ pressed }) => [styles.escanear, { backgroundColor: theme.primario, transform: [{ scale: pressed ? 0.96 : 1 }] }]}>
+        <ScanLine size={IconSize.md} color={theme.sobrePrimario} strokeWidth={2.25} />
+        <ThemedText type="cuerpoFuerte" style={{ color: theme.sobrePrimario }}>
+          Escanear
+        </ThemedText>
+      </Pressable>
 
-      {DERECHA.map((s) => (
-        <TabTrigger key={s.name} name={s.name} href={s.href} asChild>
-          <BotonSeccion etiqueta={s.etiqueta} Icono={s.Icono} />
-        </TabTrigger>
-      ))}
+      <TabTrigger name="ventas" href="/ventas" asChild>
+        <BotonSeccion etiqueta="Ventas" Icono={ReceiptText} />
+      </TabTrigger>
     </View>
   );
 }
@@ -86,7 +65,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     borderTopWidth: StyleSheet.hairlineWidth,
     paddingTop: Spacing.sm,
-    paddingHorizontal: Spacing.xs,
+    paddingHorizontal: Spacing.sm,
   },
   seccion: {
     flex: 1,
@@ -98,15 +77,13 @@ const styles = StyleSheet.create({
   presionado: {
     opacity: 0.6,
   },
-  centro: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  botonMas: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  escanear: {
+    minHeight: 56,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: Spacing.sm,
+    paddingHorizontal: Spacing.xl,
+    borderRadius: Radius.pildora,
   },
 });

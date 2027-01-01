@@ -15,6 +15,7 @@ const CAMPOS: [campo: string, nombre: string, escribir: (v: Valor) => string][] 
   ['canal', 'Dónde se vendió', (v) => NOMBRE_CANAL[v as Canal]],
   ['precio_publicado', 'Precio publicado', dinero],
   ['fecha_publicado', 'Fecha en que se publicó', dia],
+  ['enlace_anuncio', 'Enlace del anuncio', String],
   ['fecha_apartado', 'Fecha en que se apartó', dia],
   ['fecha_descartado', 'Fecha en que se descartó', dia],
   ['precio_compra', 'Precio de compra', dinero],

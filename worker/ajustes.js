@@ -16,6 +16,10 @@ const AJUSTES = {
   dias_cache: { defecto: 7, min: 1, max: 30 },
   /** Cámara en vivo: 1 = toma la foto sola, 0 = solo con el botón. */
   captura_automatica: { defecto: 1, min: 0, max: 1 },
+  /** Días publicado sin venderse para avisar. */
+  avisar_dias: { defecto: 21, min: 1, max: 180 },
+  /** Cuánto debe cambiar el precio medio, en porcentaje, para avisar. */
+  avisar_cambio: { defecto: 15, min: 5, max: 90 },
 };
 export const DIAS_MAXIMO = AJUSTES.dias_cache.max;
 

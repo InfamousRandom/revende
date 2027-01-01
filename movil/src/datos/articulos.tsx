@@ -7,12 +7,14 @@ import { AppState } from 'react-native';
 
 import * as api from './api';
 import type { CambiosOperacion, DatosProducto, Respuesta } from './api';
+import { aplicarCambios, conPorMandar, ESPERA_GUARDAR, formarCambio, formarRegistro, idReal, mandarCola, olvidarPorMandar, tieneEspera, useCola, useIdReal, type Cambios } from './cola';
 import { EN_BLANCO, OPERACIONES_EJEMPLO } from './ejemplo';
 import { useEmparejado } from './emparejado';
 import { ponerOperacion, quitarOperacion, sincronizar, useSincronia } from './sincronia';
 import { articuloDeApi, type Articulo, type OperacionApi } from './tipos';
 
-export type Cambios = CambiosOperacion & { producto?: DatosProducto };
+export type { Cambios } from './cola';
+export { nuevaClave } from './cola';
 
 type Contexto = {
   /** Lo último que compraste, primero. */
@@ -43,27 +45,14 @@ export function hoy(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
 }
 
-/** Identifica un registro nuevo: si el envío se repite por mala señal, el servidor sabe que es el mismo. */
-export const nuevaClave = () => [Date.now(), Math.random(), Math.random()].map((n) => n.toString(36).slice(-10)).join('-');
-
-/** Modo de ejemplo: lo mismo que haría el servidor. */
-function cambiarEjemplo(o: OperacionApi, { producto, trae_cargador, trae_caja, ...c }: Cambios): OperacionApi {
-  const siONo = (v: boolean | null | undefined, antes: number | null) => (v === undefined ? antes : v === null ? null : Number(v));
-  const r = { ...o, ...c, trae_cargador: siONo(trae_cargador, o.trae_cargador), trae_caja: siONo(trae_caja, o.trae_caja) } as OperacionApi;
-  if (producto) Object.assign(r, { ...producto, producto: producto.nombre });
-  if (r.precio_compra != null) r.fecha_compra ??= hoy();
-  if (r.precio_publicado != null && !r.fecha_venta) r.fecha_publicado ??= hoy();
-  r.fecha_venta = r.precio_venta == null ? null : (r.fecha_venta ?? hoy());
-  return r;
-}
-
 export function ArticulosProvider({ children }: { children: ReactNode }) {
   const { estado } = useEmparejado();
   const ejemplo = estado === 'ejemplo';
   const real = useSincronia();
+  const cola = useCola();
   const [deEjemplo, setDeEjemplo] = useState(OPERACIONES_EJEMPLO);
   const [recargando, setRecargando] = useState(false);
-  const operaciones = ejemplo ? deEjemplo : real.operaciones;
+  const operaciones = useMemo(() => (ejemplo ? deEjemplo : conPorMandar(real.operaciones, cola, hoy())), [ejemplo, deEjemplo, real.operaciones, cola]);
 
   const articulos = useMemo(() => {
     const cuando = (a: Articulo) => a.fechaCompra ?? a.fechaVenta ?? '';
@@ -103,43 +92,58 @@ export function ArticulosProvider({ children }: { children: ReactNode }) {
     async (id: number, cambios: Cambios): Promise<Respuesta<Articulo>> => {
       if (ejemplo) {
         const actual = deEjemplo.find((o) => o.id === id);
-        return actual ? { ok: true, datos: poner(cambiarEjemplo(actual, cambios)) } : { ok: false, status: 404, error: 'Ese artículo no existe' };
+        return actual ? { ok: true, datos: poner(aplicarCambios(actual, cambios, hoy())) } : { ok: false, status: 404, error: 'Ese artículo no existe' };
       }
-      const r = await api.actualizarOperacion(id, cambios);
-      return r.ok ? { ok: true, datos: poner(r.datos.operacion) } : r;
+      const cual = idReal(id);
+      if (!tieneEspera(cual)) {
+        const r = await api.actualizarOperacion(cual, cambios, ESPERA_GUARDAR);
+        if (r.ok) return { ok: true, datos: poner(r.datos.operacion) };
+        if (r.status !== 0) return r;
+      }
+      const actual = operaciones.find((o) => o.id === cual);
+      if (!actual) return { ok: false, status: 404, error: 'Ese artículo no existe' };
+      await formarCambio(cual, cambios);
+      void mandarCola();
+      return { ok: true, datos: articuloDeApi(aplicarCambios(actual, cambios, hoy())) };
     },
-    [ejemplo, deEjemplo, poner],
+    [ejemplo, deEjemplo, operaciones, poner],
   );
 
   const registrar = useCallback<Contexto['registrar']>(
     async (producto, datos, clave) => {
-      if (ejemplo) {
-        const id = Math.max(0, ...deEjemplo.map((o) => o.id)) + 1;
-        const elegido = 'id' in producto ? deEjemplo.find((o) => o.producto_id === producto.id) : null;
+      // Como se va a ver, sin esperar al servidor.
+      const vista = (id: number): OperacionApi => {
+        const elegido = 'id' in producto ? operaciones.find((o) => o.producto_id === producto.id) : null;
         const { marca = null, modelo = null, categoria = null, producto: nombre = '' } = elegido ?? {};
         const base = { ...EN_BLANCO, id, producto_id: elegido?.producto_id ?? id, creado_en: new Date().toISOString() };
-        return { ok: true, datos: poner(cambiarEjemplo(base, { ...datos, producto: 'id' in producto ? { nombre, marca, modelo, categoria } : producto })) };
-      }
+        return aplicarCambios(base, { ...datos, producto: 'id' in producto ? { nombre, marca, modelo, categoria } : producto }, hoy());
+      };
+      if (ejemplo) return { ok: true, datos: poner(vista(Math.max(0, ...deEjemplo.map((o) => o.id)) + 1)) };
+      const esperar = async (): Promise<Respuesta<Articulo>> => ({ ok: true, datos: articuloDeApi(await formarRegistro(producto, datos, clave, vista(0), hoy())) });
       let id = 'id' in producto ? producto.id : 0;
       if (!('id' in producto)) {
-        const p = await api.crearProducto(producto);
-        if (!p.ok) return p;
+        const p = await api.crearProducto(producto, ESPERA_GUARDAR);
+        if (!p.ok) return p.status === 0 ? esperar() : p;
         id = p.datos.producto.id;
       }
-      const r = await api.crearOperacion({ ...datos, producto_id: id, clave_unica: clave });
-      return r.ok ? { ok: true, datos: poner(r.datos.operacion) } : r;
+      const r = await api.crearOperacion({ ...datos, producto_id: id, clave_unica: clave }, ESPERA_GUARDAR);
+      if (r.ok) return { ok: true, datos: poner(r.datos.operacion) };
+      return r.status === 0 ? esperar() : r;
     },
-    [ejemplo, deEjemplo, poner],
+    [ejemplo, deEjemplo, operaciones, poner],
   );
 
   const borrar = useCallback(
     async (id: number): Promise<Respuesta<null>> => {
+      const cual = idReal(id);
       if (ejemplo) setDeEjemplo((lista) => lista.filter((o) => o.id !== id));
       else {
-        const r = await api.borrarOperacion(id);
-        // Si ya no estaba en el servidor, también se quita de aquí.
-        if (!r.ok && r.status !== 404) return r;
-        quitarOperacion(id);
+        // Lo que nunca llegó al servidor solo se quita de aquí.
+        const r = cual < 0 ? null : await api.borrarOperacion(cual);
+        // Si ya no estaba en el servidor, también.
+        if (r && !r.ok && r.status !== 404) return r;
+        olvidarPorMandar(cual);
+        quitarOperacion(cual);
       }
       return { ok: true, datos: null };
     },
@@ -148,7 +152,7 @@ export function ArticulosProvider({ children }: { children: ReactNode }) {
 
   const refrescar = useCallback(
     async (id: number) => {
-      if (ejemplo) return;
+      if (ejemplo || id < 0) return;
       const r = await api.leerOperacion(id);
       if (r.ok) poner(r.datos.operacion);
     },
@@ -173,7 +177,8 @@ export function useArticulos(): Contexto {
 }
 
 export function useArticulo(id: number): Articulo | undefined {
-  return useArticulos().articulos.find((a) => a.id === id);
+  const cual = useIdReal(id);
+  return useArticulos().articulos.find((a) => a.id === cual);
 }
 
 /** Guardar cambios de un artículo desde un formulario: mientras se manda queda ocupado, y si falla dice por qué. */

@@ -1,5 +1,5 @@
 /** Nombre de un artículo, con sugerencias de lo que ya tienes guardado en el celular: sin señal y sin gastar búsquedas. */
-import { Check, Plus } from 'lucide-react-native';
+import { Check, Plus } from '@/components/iconos';
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { Campo, EntradaTexto } from '@/components/formulario';
@@ -64,7 +64,7 @@ export function ElegirProducto({
                 </Pressable>
               ))
             : null}
-          {escribe ? (
+          {escribe && sugerencias.length ? (
             <View style={styles.nuevo}>
               <Plus size={14} color={theme.textoTenue} />
               <ThemedText type="chico" themeColor="textoTenue">

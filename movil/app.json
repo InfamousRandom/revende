@@ -64,6 +64,14 @@
             "com.google.android.tts"
           ]
         }
+      ],
+      "expo-background-task",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/icono-aviso.png",
+          "color": "#1F5EFF"
+        }
       ]
     ],
     "experiments": {

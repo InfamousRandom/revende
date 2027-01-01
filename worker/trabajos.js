@@ -1,8 +1,10 @@
 // Lo que no cabe en una llamada normal del plan gratuito (10 ms de cálculo y 50 consultas externas): importar listas, y cada noche
-// el respaldo y los precios del inventario. En un Durable Object hay 30 segundos de cálculo, y los precios van por tandas.
+// el respaldo, los precios del inventario y los avisos. En un Durable Object hay 30 segundos de cálculo, y los precios van por tandas.
+// También guarda el código para conectar Muse: solo aquí se puede asegurar que se use una vez.
 import { DurableObject } from 'cloudflare:workers';
 import { DIAS_MAXIMO } from './ajustes.js';
 import { anotar } from './anotar.js';
+import { crearAvisos } from './avisos.js';
 import { esGenerico } from './coincide.js';
 import { actualizarMedio } from './ebay.js';
 import { importarLista } from './lista.js';
@@ -17,6 +19,8 @@ const FALLAS_SEGUIDAS = 3;
 const HORA = 60 * 60 * 1000;
 const PRECIOS = 'precios-inventario';
 const RESPALDO = 'respaldo-inventario';
+const DURA_CODIGO = 15 * 60 * 1000;
+const INTENTOS = 5;
 
 export class Trabajos extends DurableObject {
   /** Una lista a la vez: si el mismo envío llega dos veces, el segundo ya encuentra todo guardado. */
@@ -40,12 +44,18 @@ export class Trabajos extends DurableObject {
     if (tarea && Date.now() - tarea.inicio < 2 * HORA) return;
     try {
       const lista = await porActualizar(this.env);
-      if (!lista.length) return await anotar(this.env, PRECIOS);
+      if (!lista.length) return await this.terminar(null);
       await s.put('tarea', { inicio: Date.now(), lista, i: 0, bien: 0, seguidas: 0 });
       await s.setAlarm(Date.now());
     } catch (e) {
-      await anotar(this.env, PRECIOS, e);
+      await this.terminar(e);
     }
+  }
+
+  /** Con los precios de hoy, o con los que haya si eBay no contestó, se ve de qué avisar. */
+  async terminar(error) {
+    await anotar(this.env, PRECIOS, error);
+    await crearAvisos(this.env).catch((e) => anotar(this.env, PRECIOS, `No se pudieron crear los avisos: ${e.message}`));
   }
 
   async alarm() {
@@ -67,7 +77,31 @@ export class Trabajos extends DurableObject {
     }
     await s.delete('tarea');
     const total = tarea.lista.length;
-    await anotar(this.env, PRECIOS, tarea.bien === total ? null : `eBay no contestó: se actualizaron ${tarea.bien} de ${total}`);
+    await this.terminar(tarea.bien === total ? null : `eBay no contestó: se actualizaron ${tarea.bien} de ${total}`);
+  }
+
+  // ---------- Código para conectar Muse ----------
+
+  async nuevoCodigo() {
+    const numero = crypto.getRandomValues(new Uint32Array(1))[0] % 100_000_000;
+    const codigo = { codigo: String(numero).padStart(8, '0'), vence: new Date(Date.now() + DURA_CODIGO).toISOString() };
+    await this.ctx.storage.put('codigo', { ...codigo, intentos: 0 });
+    return codigo;
+  }
+
+  async hayCodigo() {
+    const c = await this.ctx.storage.get('codigo');
+    return Boolean(c) && Date.parse(c.vence) > Date.now();
+  }
+
+  /** Sirve una sola vez y aguanta pocos errores. */
+  async usarCodigo(dicho) {
+    const c = await this.ctx.storage.get('codigo');
+    if (!c || Date.parse(c.vence) <= Date.now()) return false;
+    const bien = dicho.replace(/\D/g, '') === c.codigo;
+    if (bien || c.intentos + 1 >= INTENTOS) await this.ctx.storage.delete('codigo');
+    else await this.ctx.storage.put('codigo', { ...c, intentos: c.intentos + 1 });
+    return bien;
   }
 }
 
@@ -92,6 +126,6 @@ async function porActualizar(env) {
     .map(([, a]) => a);
 }
 
-const trabajo = (env, cual) => env.TRABAJOS.get(env.TRABAJOS.idFromName(cual));
+export const trabajo = (env, cual) => env.TRABAJOS.get(env.TRABAJOS.idFromName(cual));
 export const importarEnTurno = (env, datos) => trabajo(env, 'lista').importar(datos);
 export const trabajarDeNoche = (env) => trabajo(env, 'noche').noche();

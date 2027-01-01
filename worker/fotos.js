@@ -25,6 +25,11 @@ export async function subirFoto(request, env, operacionId) {
   if (!TIPOS[tipo]) return json({ ok: false, error: 'La foto debe ser JPG, PNG o WebP' }, 415);
   const existe = await env.DB.prepare('SELECT id FROM operaciones WHERE id = ?').bind(operacionId).first();
   if (!existe) return json({ ok: false, error: 'Esa operación no existe' }, 404);
+  // La misma foto mandada dos veces (la respuesta se perdió por mala señal) se guarda una vez.
+  const suya = new URL(request.url).searchParams.get('clave');
+  const clave = `operaciones/${operacionId}/${/^[\w-]{8,60}$/.test(suya ?? '') ? suya : crypto.randomUUID()}.${TIPOS[tipo]}`;
+  const repetida = suya && (await env.DB.prepare('SELECT id, tipo, orden, creado_en FROM fotos WHERE clave = ?').bind(clave).first());
+  if (repetida) return json({ ok: true, foto: repetida });
   const { n, max } = await env.DB.prepare('SELECT count(*) AS n, max(orden) AS max FROM fotos WHERE operacion_id = ?')
     .bind(operacionId)
     .first();
@@ -34,7 +39,6 @@ export async function subirFoto(request, env, operacionId) {
   if (!bytes.byteLength) return json({ ok: false, error: 'La foto llegó vacía' }, 400);
   if (bytes.byteLength > MAX_BYTES) return json({ ok: false, error: 'La foto pesa más de 8 MB' }, 413);
 
-  const clave = `operaciones/${operacionId}/${crypto.randomUUID()}.${TIPOS[tipo]}`;
   await env.FOTOS_ARTICULOS.put(clave, bytes, { httpMetadata: { contentType: tipo } });
   const [{ results }] = await env.DB.batch([
     env.DB.prepare('INSERT INTO fotos (operacion_id, clave, tipo, orden) VALUES (?, ?, ?, ?) RETURNING id, tipo, orden, creado_en').bind(
@@ -57,6 +61,45 @@ export async function servirFoto(env, id) {
   return new Response(objeto.body, {
     headers: { 'content-type': fila.tipo, 'cache-control': 'private, max-age=31536000, immutable' },
   });
+}
+
+// ---------- Fotos para Muse: no tiene el código del celular, así que su dirección va firmada y dura poco ----------
+
+const DURA_ENLACE = 2 * 60 * 60;
+
+async function firmaDe(env, id, hasta) {
+  const clave = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.REVENDE_DISPOSITIVO), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const firma = await crypto.subtle.sign('HMAC', clave, new TextEncoder().encode(`foto:${id}:${hasta}`));
+  return [...new Uint8Array(firma)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const idsDe = async (env, operacionId) =>
+  (await env.DB.prepare('SELECT id FROM fotos WHERE operacion_id = ? ORDER BY orden, id').bind(operacionId).all()).results.map((f) => f.id);
+
+/** Direcciones de las fotos de un artículo, la principal primero. */
+export async function enlacesDeFotos(env, operacionId, origen) {
+  const hasta = Math.floor(Date.now() / 1000) + DURA_ENLACE;
+  return Promise.all((await idsDe(env, operacionId)).map(async (id) => `${origen}/api/fotos/${id}?hasta=${hasta}&firma=${await firmaDe(env, id, hasta)}`));
+}
+
+/** ¿La dirección trae una firma buena que no ha vencido? Solo sirve para ver la foto: con ella no se borra ni se cambia nada. */
+export async function enlaceValido(request, env, url) {
+  if (request.method !== 'GET') return false;
+  const id = /^\/api\/fotos\/(\d+)$/.exec(url.pathname)?.[1];
+  const [hasta, firma] = [url.searchParams.get('hasta') ?? '', url.searchParams.get('firma') ?? ''];
+  if (!id || !env.REVENDE_DISPOSITIVO || !/^\d{10}$/.test(hasta) || !/^[a-f0-9]{64}$/.test(firma) || Number(hasta) < Date.now() / 1000) return false;
+  const buena = new TextEncoder().encode(await firmaDe(env, id, hasta));
+  return crypto.subtle.timingSafeEqual(buena, new TextEncoder().encode(firma));
+}
+
+/** La foto número `n` como la pide el protocolo de Muse; null si no existe. */
+export async function fotoParaMuse(env, operacionId, n) {
+  const id = (await idsDe(env, operacionId))[n - 1];
+  if (!id || !env.FOTOS_ARTICULOS) return null;
+  const { clave, tipo } = await env.DB.prepare('SELECT clave, tipo FROM fotos WHERE id = ?').bind(id).first();
+  const objeto = await env.FOTOS_ARTICULOS.get(clave);
+  if (!objeto) return null;
+  return { type: 'image', data: new Uint8Array(await objeto.arrayBuffer()).toBase64(), mimeType: tipo };
 }
 
 // La foto elegida pasa a ser la portada (orden más bajo).

@@ -6,33 +6,20 @@ registro de compras y ventas. Un solo usuario (Pablo). Interfaz en español de M
 
 Plan por fases y tareas: `docs/PLAN.md`. Léelo antes de empezar cualquier tarea y marca lo que termines.
 
-## Estado actual (2026-10-16)
+## Estado actual (2027-01-01)
 
-- Fase 1 en producción: https://revende.molinapablo990.workers.dev
-  - Buscador + escáner de código de barras (html5-qrcode), botones a tiendas, calculadora de
-    precio máximo (precio de venta, gastos y ganancia buscada; sin comisiones).
-- Worker en `worker/index.js` con:
-  - `GET /api/salud`: indica qué secretos están configurados (sin mostrarlos).
-  - `POST /api/analizar`: consulta Gemini con búsqueda de Google. **Inactivo**: la cuenta de
-    Google está en prepago y responde 402 hasta que se compren créditos. No borrarlo; no es la ruta
-    principal.
-- Fase 2A en producción (2026-10-16):
-  - `POST /api/precios`: SerpApi Google Shopping, filtros y cache KV `CACHE` (24 h).
-  - `GET /api/cuota`: búsquedas restantes de SerpApi (consultar la cuenta no gasta búsquedas).
-  - App: dos pantallas (Buscar, Calcular); foto con cámara dentro de la app (`CamaraFoto`) o galería.
-  - `POST /api/identificar` + `GET /api/img/:id.jpg` (Google Lens; foto temporal en Durable Object).
-- Fase 3 en producción (2026-10-16): historial en D1 (`DB`, base `revende-db`), código en
-  `worker/historial.js` y `worker/csv.js`; app en `app/Historial.js`, `TusVentas.js`,
-  `CapturaUsado.js`, `Respaldo.js`. El deploy de Cloudflare corre
-  `npx wrangler d1 migrations apply revende-db --remote && npx wrangler deploy`.
-  Local: `npx wrangler d1 migrations apply revende-db --local` y probar con
+- App nativa de Android en `movil/` y Worker en `worker/`. La web anterior (Next.js) se retiró; está en el historial de Git (hasta `a33bc1a`).
+- El Worker atiende `/api/*` (con el código del dispositivo) y el conector de Muse. En `/` solo dice que Revende es una app.
+- `POST /api/analizar` (Gemini con búsqueda de Google): **inactivo**, la cuenta responde 402. No borrarlo; no es la ruta principal.
+- `POST /api/precios` (Google Shopping) y `POST /api/identificar` (Google Lens) gastan búsquedas de SerpApi; `GET /api/cuota` no.
+- Base D1 `revende-db` (binding `DB`), migraciones en `migrations/`. El deploy de Cloudflare corre `npm run build` (no hace nada, pero debe existir)
+  y `npx wrangler d1 migrations apply revende-db --remote && npx wrangler deploy`. Local: `npx wrangler d1 migrations apply revende-db --local` y
   `npx wrangler dev`. No escribir datos de prueba en producción.
 - Repo: github.com/InfamousRandom/revende (rama `main`).
 
 ## Revende 2.0 (app nativa, en desarrollo desde 2026-10-19)
 
-Plan: `docs/PLAN-v2.md`. Análisis de referencia: `docs/analisis-sellraze.md`. La web actual sigue en
-producción hasta que la versión web de 2.0 la reemplace.
+Plan: `docs/PLAN-v2.md`. Análisis de referencia: `docs/analisis-sellraze.md`.
 
 - App en `movil/`: Expo SDK 58 + Expo Router + TypeScript, solo Android (APK con EAS, perfil `apk`
   en `movil/eas.json`). Rutas en `movil/src/app/`; diseño en `movil/src/constants/theme.ts`.
@@ -91,6 +78,20 @@ producción hasta que la versión web de 2.0 la reemplace.
     (cron `0 9 * * *`, 3 a.m. en México), el respaldo en R2 (`worker/respaldo.js`, carpeta `respaldos/`; se recupera con `scripts/recuperar.mjs`) y
     el precio medio de lo que no se ha vendido (tabla `precios_medios`). La cuenta permite 5 tareas programadas; Revende usa 2.
   - En la app, los artículos se leen y se guardan con `datos/articulos.tsx`; `datos/sincronia.ts` tiene la copia para verlos sin señal.
+  - Guardar sin señal (`datos/cola.ts`): registros, cambios y fotos se forman, se ven de inmediato y se mandan solos, en orden. Mientras tanto el id es
+    negativo: usar `idReal`/`useIdReal`. Las fotos siempre van por `guardarFotos`. Todo envío lleva clave; lo que el servidor rechaza se marca y
+    detiene solo lo de ese artículo. Un 401, 429 o 5xx no es rechazo: se queda esperando.
+  - Una foto sin señal se busca en lo guardado solo por lo que se lee en ella (`guardadoSegunLectura` en `datos/recientes.ts`). Reconocer por
+    apariencia en el celular se midió y se descartó porque confunde modelos (Fase 5 en el plan): no volver a proponerlo sin algo mejor.
+  - Tus ventas de un modelo salen del celular (`resumenDeVentas` en `datos/ventas.ts`), al instante; `/api/referencias` debe contestar lo mismo.
+- Muse (Revende 3, Fases 6 y 7): `worker/conector.js` (permiso OAuth con `@cloudflare/workers-oauth-provider`; conexiones en `OAUTH_KV`, que es el
+  mismo almacén que `CACHE`) y `worker/muse.js` (las herramientas). Pablo lo conecta desde `/muse` en la app con un código de 8 cifras.
+  - Sin herramientas para borrar. Muse guarda solo el enlace del anuncio, que ya está publicado, el precio de Marketplace y listas de ventas por
+    revisar. Vendido, apartado, otro modelo u otro precio los propone (`worker/avisos.js`) y Pablo contesta. Todo cambio se apunta con origen `muse`.
+  - El precio de Marketplace va aparte y nunca alimenta la calculadora. Las fotos le llegan con direcciones firmadas que duran 2 h (`fotos.js`).
+  - Publicar: precio aprobado, fotos y texto van por el menú de compartir (`movil/modules/compartir`, código nativo propio).
+- Avisos (Fase 8): `worker/avisos.js` los prepara cada noche (días publicado y cambio del precio medio, con los límites de Ajustes). En la app,
+  `datos/avisos.ts`, y como notificación `datos/tarea-avisos.ts`, que se declara en `movil/index.ts` antes que las pantallas.
 - Tarjetas deportivas: `/api/deportivas` (`worker/deportivas.js`): POST identifica con la IA de `reconocer.js` y GET da lo que piden en
   eBay, siempre con el código del dispositivo. En eBay, con envío a México, una consulta en inglés casi no da resultados porque la
   traduce: el año entre paréntesis (`(2018,2018-19)`) lo evita, y `Accept-Language: en-US` deja los títulos en inglés. Las
@@ -118,29 +119,25 @@ producción hasta que la versión web de 2.0 la reemplace.
   - Para ganar tiempo se puede adelantar todo menos mandar la foto: antes hay que saber si se ve una contraseña.
   - En `motor.ts` y `lector.ts` cada función `'worklet'` va escrita después de las que usa; si no, falla solo en el celular.
   - `react-native-vision-camera-resizer` no sirve: pide Android más nuevo que el mínimo de la app.
+  - Busca una cosa a la vez (`tipo` en `datos/toma.ts`): aparatos, Pokémon o deportivas, con `?varias=1` en `/api/cartas/foto` y `/api/deportivas`.
+    Las reglas de las tarjetas están en `datos/tarjetas-vivo.ts`, y el valor de cualquier objeto sale de `valorDe`. En Pokémon solo hay precio si
+    coinciden nombre, número y total (`exactas`). En deportivas la IA inventa el año y el número en el frente, y la calificación por atrás:
+    `leerVarias` (`worker/deportivas.js`) los quita. No aflojar esas reglas para que salgan más precios.
   - Las correcciones de Pablo se aplican con `conCorreccion` y se guardan con `recordarModelo` (`datos/busqueda.ts`); el resultado sigue aproximado.
 - Para probar la app en local sin el código real: `npx wrangler dev --var REVENDE_DISPOSITIVO:<prueba>`.
   La búsqueda de precios en local sí gasta SerpApi real.
 
 ## Stack
 
-- Next.js 14.2.35 (App Router), exportación estática (`output: 'export'` en `next.config.mjs`),
-  genera `out/`. Sin rutas de API de Next: todo el backend vive en el Worker.
-- Cloudflare Workers con assets estáticos (`wrangler.jsonc`):
-  - `main: worker/index.js`, `assets.directory: ./out`, binding `ASSETS`.
-  - `run_worker_first: ["/api/*"]` para que `/api` siempre llegue al Worker.
-- Deploy automático: Cloudflare Workers Builds en cada push a `main`
-  (build: `npm run build`, deploy: `npx wrangler deploy`).
-- Estilos: CSS propio en `app/globals.css` (variables con modo claro y oscuro, fuentes Barlow y
-  Barlow Condensed). Sin Tailwind.
+- App: ver "Revende 2.0". Los íconos se importan de `@/components/iconos` y los tipos de letra uno por uno, para no inflar el paquete.
+- Servidor: Cloudflare Workers, `main: worker/index.js` (`wrangler.jsonc`). JavaScript sin compilar; la única librería es la del permiso de Muse.
+- Deploy automático: Cloudflare Workers Builds en cada push a `main` (build: `npm run build`, que no hace nada pero debe existir).
 - Entorno del usuario: Windows con Git Bash.
 
 ## Comandos
 
 ```bash
-npm run dev                      # solo frontend (sin /api)
-npm run build                    # genera out/
-npx wrangler dev                 # app + Worker en local (correr build antes)
+npx wrangler dev                 # Worker en local
 npx wrangler deploy --dry-run    # validar config sin publicar
 ```
 
@@ -150,8 +147,8 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
 
 | Nombre | Uso | Estado |
 | --- | --- | --- |
-| `REVENDE_CLAVE` | Ya no se usa: el historial tampoco pide clave (2026-10-16) | Configurado, se puede borrar |
-| `GEMINI_API_KEY` | Gemini (ruta inactiva) | Configurado |
+| `REVENDE_CLAVE` | Ya no se usa | Configurado, se puede borrar |
+| `GEMINI_API_KEY` | Gemini: identificar por foto (gratis) | Configurado |
 | `SERPAPI_KEY` | Google Shopping y Google Lens vía SerpApi | Configurado |
 | `REVENDE_DISPOSITIVO` | Código para emparejar la app nativa | Configurado |
 | `ML_CLIENT_ID`, `ML_CLIENT_SECRET` | Catálogo de Mercado Libre (app propia de Pablo) | Configurado |
@@ -174,12 +171,11 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
 - **eBay:** precio medio de usados, como referencia (Browse API, gratis, no gasta SerpApi): usados que piden
   en eBay con envío a México, en pesos convertidos por eBay. Son precios de publicaciones activas, no
   ventas; se muestran aparte y nunca alimentan la calculadora. Nada de publicar en eBay.
-- **Facebook Marketplace:** nada automatizado (viola términos). Precios de usado por captura
-  manual rápida dentro de la app.
+- **Facebook Marketplace:** el servidor y la app no entran ni automatizan nada (viola términos). Los precios los anota Pablo o los manda Muse, su
+  asistente, por el conector.
 - **Datos del usuario (historial de ventas, capturas de usado):** en Cloudflare D1 desde el inicio
-  (binding `DB`, migraciones de Wrangler en `migrations/`). Es el dato más valioso de la app y el
-  navegador puede borrar lo guardado localmente (sobre todo en iPhone) o se pierde al cambiar de
-  celular. Acceso solo vía Worker (mismo origen, sin clave).
+  (binding `DB`, migraciones de Wrangler en `migrations/`). Es el dato más valioso de la app; lo
+  del celular es una copia. Acceso solo vía Worker, con el código del dispositivo.
 - **Catálogo de productos:** cada operación se liga a un producto de un catálogo (categoría, marca,
   modelo, variante, código de barras) elegido con autocompletado, para agrupar ventas del mismo
   artículo aunque se escriba distinto.
@@ -190,14 +186,8 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
 - Ninguna llave en el frontend ni en el repo. Toda llamada a servicios externos pasa por el Worker.
 - Pantalla de Ajustes mínima en la app nativa (decisión de Pablo, 2026-12-28; antes no había):
   solo porcentajes por estado, días de caché, regla de precio, avisos y captura automática.
-- Acceso actual (cambia al retirar la web vieja; ver "Revende 3" en `docs/PLAN-v2.md`):
-  - Precios y foto (`/api/precios`, `/api/identificar`, `/api/cuota`, `/api/analizar`) no piden
-    clave: solo aceptan llamadas desde la propia app (`Origin` o `Sec-Fetch-Site: same-origin`).
-    Protección ligera, no segura contra quien falsifique encabezados. Para probar con curl:
-    `-H "Origin: http://localhost:8787"`. `/api/img/:id.jpg` es pública a propósito (Google la descarga).
-  - Historial (rutas de D1) tampoco pide clave (decisión de Pablo, 2026-10-16: no la ve necesaria).
-    Misma verificación de origen (`verificarOrigen` en `worker/util.js`). Riesgo aceptado: quien
-    falsifique encabezados podría leer o cambiar el historial.
+- Acceso: todas las rutas `/api` piden el código del dispositivo (`verificarAcceso` en `worker/util.js`). Solo hay dos direcciones sin él, imposibles de
+  adivinar y que duran poco: `/api/img/:id.jpg` (la descarga Google Lens) y las fotos firmadas para Muse. El conector pide su propio permiso.
 - Cuidar la cuota de SerpApi: cachear resultados en KV por consulta normalizada (24 h) y no
   repetir búsquedas automáticas. Nunca disparar búsquedas al escribir; solo al confirmar. Tomar
   una foto cuenta como confirmación: identifica y busca precios sola (2 búsquedas por foto, pedido
@@ -221,6 +211,5 @@ Secretos locales en `.dev.vars` (está en .gitignore). Nunca subirlo.
 - Textos de la interfaz en español de México, sin tecnicismos.
 - Nunca dos archivos cuyo nombre solo cambie en mayúsculas (`Checklist.js` y `checklist.js`):
   en Windows son el mismo archivo y uno borra al otro; Cloudflare compila en Linux, donde son distintos.
-- Orden de trabajo: Fase 2A (precios) → Fase 3 (historial en D1) → Fase 4 (foto) → Fase 5 (checklist).
-  La identificación por foto con Lens ya está en producción; de la Fase 4 queda lo que depende del
-  catálogo de la Fase 3.
+- Que la app no se sienta saturada (Pablo, 2027-01-01): una sola forma de hacer cada cosa, lo principal a la vista y el detalle al tocar. Antes de
+  agregar un botón o un texto, ver si ya se dice en la misma pantalla. Lo que ya se sabe sale al instante y lo demás va llegando.

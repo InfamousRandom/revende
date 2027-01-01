@@ -1,5 +1,5 @@
 /** Hoja que sube desde abajo (como en SellRaze) para capturas rápidas y menús de acciones. Si lo de adentro no cabe, se desliza. */
-import { X } from 'lucide-react-native';
+import { X } from '@/components/iconos';
 import type { ReactNode } from 'react';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -59,16 +59,19 @@ export function CampoPesos({
   valor,
   onCambio,
   autoFocus,
+  enTarjeta = false,
 }: {
   etiqueta: string;
   valor: string;
   onCambio: (v: string) => void;
   autoFocus?: boolean;
+  /** Dentro de una tarjeta se perdería: usa el fondo de la pantalla. */
+  enTarjeta?: boolean;
 }) {
   const theme = useTheme();
   return (
     <Campo etiqueta={etiqueta}>
-      <View style={[styles.campo, { borderColor: theme.borde, backgroundColor: theme.superficie }]}>
+      <View style={[styles.campo, { borderColor: theme.borde, backgroundColor: enTarjeta ? theme.fondo : theme.superficie }]}>
         <ThemedText themeColor="textoTenue">$</ThemedText>
         <TextInput
           accessibilityLabel={etiqueta}
@@ -154,6 +157,7 @@ const styles = StyleSheet.create({
   },
   entrada: {
     flex: 1,
+    minWidth: 0,
     fontFamily: Fonts.seminegrita,
     fontSize: 18,
     minHeight: TocableMinimo,

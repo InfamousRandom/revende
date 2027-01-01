@@ -1,5 +1,5 @@
 /** Confirmar o corregir el modelo que la app reconoció por la foto. */
-import { ChevronRight, PencilLine, ScanText } from 'lucide-react-native';
+import { ChevronRight, PencilLine, ScanText } from '@/components/iconos';
 import { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
@@ -14,14 +14,18 @@ export function ElegirModelo({
   r,
   onElegir,
   onEtiqueta,
+  otro = false,
 }: {
   r: Pick<Resultado, 'nombre' | 'familia' | 'sinModelo' | 'opciones' | 'ebay'>;
   onElegir: (nombre: string) => void;
   onEtiqueta?: () => void;
+  /** Ya se sabe que no es el que se propuso: no se vuelve a ofrecer. */
+  otro?: boolean;
 }) {
   const theme = useTheme();
-  const [escribiendo, setEscribiendo] = useState(false);
-  const [texto, setTexto] = useState('');
+  const nada = !r.opciones.length && !(r.ebay?.versiones ?? []).length;
+  const [escribiendo, setEscribiendo] = useState(otro && nada);
+  const [texto, setTexto] = useState(otro ? r.nombre : '');
   const escrito = texto.replace(/\s+/g, ' ').trim();
   // Otras versiones que se anuncian con el mismo nombre, si la IA no las propuso ya.
   const versiones = (r.ebay?.versiones ?? []).filter((v) => ![r.nombre, ...r.opciones.map((o) => o.nombre)].some((n) => mismoModelo(n, v.nombre))).slice(0, 3);
@@ -29,7 +33,11 @@ export function ElegirModelo({
   return (
     <View style={{ gap: Spacing.sm }}>
       <ThemedText type="chico" themeColor="textoSecundario">
-        {r.sinModelo
+        {otro
+          ? nada
+            ? 'Escribe la marca y el modelo.'
+            : 'Elige cuál es o escríbelo.'
+          : r.sinModelo
           ? 'En las fotos no se alcanza a ver el modelo. Toma de cerca la etiqueta de abajo o de atrás, o escríbelo.'
           : r.familia
           ? 'Por la foto no se distingue la versión. ¿Cuál es? Si no sabes, búscala en la etiqueta.'
@@ -38,7 +46,7 @@ export function ElegirModelo({
           : 'Lo reconocimos solo por cómo se ve. Confírmalo antes de guardarlo.'}
       </ThemedText>
 
-      {r.familia || r.sinModelo ? null : <Opcion texto={r.nombre} nota="Sí, es este" onPress={() => onElegir(r.nombre)} />}
+      {r.familia || r.sinModelo || otro ? null : <Opcion texto={r.nombre} nota="Sí, es este" onPress={() => onElegir(r.nombre)} />}
       {r.opciones.map((o) => (
         <Opcion key={o.nombre} texto={o.nombre} nota={o.nota} onPress={() => onElegir(o.nombre)} />
       ))}

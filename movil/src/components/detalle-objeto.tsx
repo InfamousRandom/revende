@@ -1,21 +1,29 @@
-/** Detalle de un objeto de la cámara en vivo: qué tan seguro es el modelo, corregirlo, su precio con fuentes y registrar. */
+/** Detalle de un objeto de la cámara en vivo: qué tan seguro es el modelo, la cuenta, su precio con fuente y registrarlo. */
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { BadgeCheck, HandCoins, ListChecks, PencilLine, RefreshCw, Trash2 } from 'lucide-react-native';
-import { useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { StyleSheet, View } from 'react-native';
 
+import { Calculadora, useCuenta } from '@/components/calculadora';
 import { ElegirModelo } from '@/components/elegir-modelo';
-import { OpcionMenu } from '@/components/hoja';
-import { PrecioMedio } from '@/components/precio-medio';
+import { IrA } from '@/components/fila';
+import { RefreshCw, Search, Trash2 } from '@/components/iconos';
+import { Plegable } from '@/components/plegable';
+import { DetalleMedio, useMedio } from '@/components/precio-medio';
 import { ThemedText } from '@/components/themed-text';
-import { Boton, Destacado, Tarjeta } from '@/components/ui';
-import { IconSize, Radius, Spacing } from '@/constants/theme';
+import { BarraDeAcciones, Boton, Seguro, Tarjeta } from '@/components/ui';
+import { Radius, Spacing } from '@/constants/theme';
 import { fechaCorta, pesos } from '@/datos/formato';
 import { NOMBRE_VERIFICADO } from '@/datos/tipos';
 import { cambiarObjeto, elegirModelo, quitarObjeto, reintentarPrecio, type Objeto } from '@/datos/toma';
 import type { ultimaVenta } from '@/datos/ventas';
 import { useTheme } from '@/hooks/use-theme';
+
+type Venta = ReturnType<typeof ultimaVenta>;
+
+/** La cuenta empieza con lo último en que Pablo vendió uno igual. Lo que piden en eBay nunca se pone solo. */
+export const useCuentaDe = (venta: Venta, sinVenta: string) =>
+  useCuenta(venta && { precio: venta.precio, fuente: `Tu última venta, del ${fechaCorta(venta.fecha)}${venta.veces > 1 ? ` (van ${venta.veces})` : ''}` }, sinVenta);
 
 export function DetalleObjeto({
   o,
@@ -24,21 +32,24 @@ export function DetalleObjeto({
   onCerrar,
 }: {
   o: Objeto;
-  venta: ReturnType<typeof ultimaVenta>;
+  venta: Venta;
   /** Apuntar la cámara a su etiqueta o código. */
   onEtiqueta: () => void;
   onCerrar: () => void;
 }) {
-  const theme = useTheme();
   const [corrigiendo, setCorrigiendo] = useState(false);
+  const cuenta = useCuentaDe(venta, 'No has vendido uno igual: escríbelo');
+  const medio = useMedio(o.ebay, o.estado);
+  const porElegir = !o.verificado && (o.familia || o.sinModelo);
 
-  const registrar = () =>
+  const comprar = () =>
     router.push({
       pathname: '/registrar',
       params: {
         nombre: o.nombre,
         marca: o.marca ?? '',
         codigo: o.codigo ?? '',
+        precio: cuenta.piden,
         foto: o.imagen ?? '',
         verificado: o.verificado ?? '',
         condicion: o.estado.condicion ?? '',
@@ -48,110 +59,111 @@ export function DetalleObjeto({
       },
     });
   const verTodos = () =>
-    router.push({
-      pathname: '/resultado',
-      params: { ...(o.codigo ? { codigo: o.codigo } : { consulta: o.nombre }), foto: o.imagen ?? undefined, desde: 'vivo' },
-    });
+    router.push({ pathname: '/resultado', params: { ...(o.codigo ? { codigo: o.codigo } : { consulta: o.nombre }), foto: o.imagen ?? undefined, desde: 'vivo' } });
+  const elegir = (nombre: string) => {
+    setCorrigiendo(false);
+    elegirModelo(o.id, nombre);
+  };
 
   return (
     <View style={{ gap: Spacing.lg }}>
-      <View style={styles.encabezado}>
-        {o.imagen ? <Image source={{ uri: o.imagen }} style={[styles.imagen, { backgroundColor: theme.superficieAlta }]} contentFit="cover" /> : null}
-        <View style={{ flex: 1, gap: Spacing.xs }}>
-          {o.verificado ? (
-            <View style={styles.renglon}>
-              <BadgeCheck size={IconSize.sm} color={theme.dinero} />
-              <ThemedText type="chico" style={{ flex: 1 }}>
-                Verificado. {NOMBRE_VERIFICADO[o.verificado]}
-              </ThemedText>
-            </View>
-          ) : (
-            <>
-              <Destacado texto="APROXIMADO" />
-              <ThemedText type="chico" themeColor="textoSecundario">
-                Reconocido solo por cómo se ve.{o.ebay?.rango ? ' El precio es provisional.' : ''}
-              </ThemedText>
-            </>
-          )}
-          {o.nombreLargo ? (
-            <ThemedText type="chico" themeColor="textoSecundario" numberOfLines={3}>
-              {o.nombreLargo}
-            </ThemedText>
-          ) : null}
-        </View>
+      <EncabezadoVivo verificado={o.verificado !== null} imagenes={o.imagen ? [{ uri: o.imagen, nombre: 'Tu foto' }] : []}>
+        {o.verificado ? `${NOMBRE_VERIFICADO[o.verificado]}${o.nombreLargo ? `. ${o.nombreLargo}` : ''}` : 'Lo reconocimos solo por cómo se ve.'}
+      </EncabezadoVivo>
+
+      {porElegir || corrigiendo ? (
+        <ElegirModelo r={o} onElegir={elegir} onEtiqueta={onEtiqueta} otro={corrigiendo} />
+      ) : (
+        <>
+          <Calculadora {...cuenta} />
+          <Tarjeta style={styles.fuentes}>
+            <Plegable
+              primero
+              titulo="Usados en eBay"
+              detalle={o.precio === 'buscando' ? 'Precio medio' : o.precio === 'sin-respuesta' ? 'No contestó. Revisa tu señal' : medio.deCuantos}
+              valor={medio.precio != null ? pesos(medio.precio) : o.precio === 'listo' ? 'Sin datos' : null}
+              color={medio.precio != null ? 'dinero' : 'textoTenue'}
+              cargando={o.precio === 'buscando'}>
+              {o.ebay ? <DetalleMedio ebay={o.ebay} estado={o.estado} onEstado={(estado) => cambiarObjeto(o.id, { estado })} /> : null}
+            </Plegable>
+            {o.precio === 'sin-respuesta' ? <IrA Icono={RefreshCw} texto="Intentar de nuevo" onPress={() => void reintentarPrecio(o.id)} /> : null}
+            {o.verificado ? <IrA Icono={Search} texto="Ver Google y Mercado Libre" detalle="Gasta 1 búsqueda" onPress={verTodos} /> : null}
+          </Tarjeta>
+        </>
+      )}
+
+      <AccionesVivo o={o} este="este" porElegir={porElegir} corrigiendo={corrigiendo} onCorregir={setCorrigiendo} onSi={() => elegir(o.nombre)} onComprar={comprar} onCerrar={onCerrar} />
+    </View>
+  );
+}
+
+/** Tu foto, la del catálogo si hay, y qué tan seguro es. */
+export function EncabezadoVivo({ verificado, imagenes, altas = false, children }: { verificado: boolean; imagenes: { uri: string; nombre: string }[]; /** Con la forma de una tarjeta. */ altas?: boolean; children: string }) {
+  const theme = useTheme();
+  return (
+    <View style={styles.encabezado}>
+      {imagenes.map(({ uri, nombre }) => (
+        <Image key={nombre} source={{ uri }} style={[altas ? styles.alta : styles.imagen, { backgroundColor: theme.superficieAlta }]} contentFit={altas ? 'contain' : 'cover'} accessibilityLabel={nombre} />
+      ))}
+      <View style={{ flex: 1, gap: Spacing.xs }}>
+        <Seguro verificado={verificado} />
+        {children ? (
+          <ThemedText type="chico" themeColor="textoSecundario" numberOfLines={4}>
+            {children}
+          </ThemedText>
+        ) : null}
       </View>
+    </View>
+  );
+}
 
-      {venta ? (
-        <Tarjeta style={{ gap: 2 }}>
-          <ThemedText type="chico" themeColor="textoSecundario">
-            Tu última venta de este modelo
-          </ThemedText>
-          <ThemedText type="subtitulo" themeColor="dinero">
-            Vendí {pesos(venta.precio)}
-          </ThemedText>
-          <ThemedText type="chico" themeColor="textoTenue">
-            {fechaCorta(venta.fecha)}
-            {venta.veces > 1 ? ` · ${venta.veces} ventas en total` : ''}
-          </ThemedText>
-        </Tarjeta>
-      ) : null}
-
-      {!o.verificado || corrigiendo ? (
-        <Tarjeta style={{ gap: Spacing.md }}>
-          <ThemedText type="cuerpoFuerte" accessibilityRole="header">
-            {corrigiendo ? 'Corregir el modelo' : '¿Es este?'}
-          </ThemedText>
-          <ElegirModelo
-            r={o}
-            onElegir={(nombre) => {
-              setCorrigiendo(false);
-              elegirModelo(o.id, nombre);
-            }}
-            onEtiqueta={onEtiqueta}
-          />
-        </Tarjeta>
-      ) : null}
-
-      {o.precio === 'buscando' ? (
-        <Tarjeta style={styles.renglon}>
-          <ActivityIndicator color={theme.textoSecundario} />
-          <ThemedText themeColor="textoSecundario">Buscando el precio medio…</ThemedText>
-        </Tarjeta>
-      ) : o.precio === 'sin-respuesta' ? (
-        <Tarjeta style={{ gap: Spacing.md }}>
-          <ThemedText themeColor="textoSecundario">No se pudo consultar el precio. Revisa tu señal.</ThemedText>
-          <Boton texto="Reintentar" variante="secundario" Icono={RefreshCw} onPress={() => reintentarPrecio(o.id)} />
-        </Tarjeta>
-      ) : o.precio === 'listo' ? (
-        <PrecioMedio ebay={o.ebay} estado={o.estado} onEstado={(estado) => cambiarObjeto(o.id, { estado })} />
-      ) : null}
-
-      {o.verificado ? (
-        <View style={{ gap: Spacing.sm }}>
-          {o.comprado ? (
-            <ThemedText type="chico" themeColor="dinero" style={{ textAlign: 'center' }}>
-              Ya registraste esta compra.
-            </ThemedText>
-          ) : null}
-          <Boton texto={o.comprado ? 'Registrar otro igual' : 'Registrar compra'} Icono={HandCoins} onPress={registrar} />
-          <Boton texto="Ver todos los precios" variante="secundario" Icono={ListChecks} onPress={verTodos} />
-          <ThemedText type="chico" themeColor="textoTenue" style={{ textAlign: 'center' }}>
-            Ver todos los precios usa 1 búsqueda de Google.
-          </ThemedText>
-          {corrigiendo ? null : <Boton texto="Corregir el modelo" variante="secundario" Icono={PencilLine} onPress={() => setCorrigiendo(true)} />}
-        </View>
-      ) : null}
-
-      <OpcionMenu
-        texto="Quitar de la lista"
+/** Los mismos botones para todo lo de la cámara: primero decir si es, luego registrar la compra. */
+export function AccionesVivo({
+  o,
+  este,
+  porElegir,
+  corrigiendo,
+  onCorregir,
+  onSi,
+  onComprar,
+  onCerrar,
+}: {
+  o: Objeto;
+  este: 'este' | 'esta';
+  /** Falta elegir cuál es: todavía no hay nada que confirmar. */
+  porElegir: boolean;
+  corrigiendo: boolean;
+  onCorregir: (v: boolean) => void;
+  onSi: () => void;
+  onComprar: () => void;
+  onCerrar: () => void;
+}): ReactNode {
+  if (corrigiendo) return <Boton texto="Cancelar" variante="secundario" onPress={() => onCorregir(false)} />;
+  const lo = este === 'este' ? 'Lo' : 'La';
+  return (
+    <>
+      {porElegir ? null : o.verificado ? (
+        <BarraDeAcciones enHoja pregunta={o.comprado ? 'Ya registraste esta compra.' : undefined}>
+          <Boton texto={`No es ${este}`} variante="secundario" onPress={() => onCorregir(true)} />
+          <Boton texto={o.comprado ? 'Compré otro igual' : `${lo} compré`} onPress={onComprar} />
+        </BarraDeAcciones>
+      ) : (
+        <BarraDeAcciones enHoja pregunta={`¿Es ${este}? Confírmalo para registrarlo.`}>
+          <Boton texto={`No es ${este}`} variante="secundario" onPress={() => onCorregir(true)} />
+          <Boton texto={`Sí, es ${este}`} onPress={onSi} />
+        </BarraDeAcciones>
+      )}
+      <IrA
+        primero
         Icono={Trash2}
-        peligro
+        texto="Quitar de la lista"
+        color="peligro"
         onPress={() => {
           onCerrar();
           quitarObjeto(o.id);
         }}
       />
-    </View>
+    </>
   );
 }
 
@@ -162,13 +174,16 @@ const styles = StyleSheet.create({
     gap: Spacing.md,
   },
   imagen: {
-    width: 88,
-    height: 88,
+    width: 76,
+    height: 76,
     borderRadius: Radius.md,
   },
-  renglon: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.sm,
+  alta: {
+    width: 76,
+    height: 106,
+    borderRadius: Radius.sm,
+  },
+  fuentes: {
+    paddingVertical: Spacing.xs,
   },
 });

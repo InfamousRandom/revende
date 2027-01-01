@@ -1,38 +1,29 @@
 import * as Clipboard from 'expo-clipboard';
 import { router, useLocalSearchParams } from 'expo-router';
-import {
-  ArchiveX,
-  BadgeCheck,
-  Check,
-  ChevronLeft,
-  ClipboardCheck,
-  Clock,
-  Copy,
-  EllipsisVertical,
-  Pencil,
-  RotateCcw,
-  Trash2,
-} from 'lucide-react-native';
+import { ArchiveX, Check, Copy, EllipsisVertical, ExternalLink, Pencil, RotateCcw, Trash2 } from '@/components/iconos';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { ElegirEstado } from '@/components/estado-articulo';
+import { AvisosArticulo } from '@/components/avisos-articulo';
 import { MensajeError } from '@/components/formulario';
 import { FotosArticulo, useFotos } from '@/components/fotos-articulo';
 import { HistorialCambios } from '@/components/historial-cambios';
 import { Hoja, OpcionMenu } from '@/components/hoja';
-import { HojaAnuncio, HojaPublicar, HojaVender } from '@/components/hojas-articulo';
-import { regresar } from '@/components/pantalla';
+import { HojaPublicar, HojaVender, type Propuesta } from '@/components/hojas-articulo';
+import { BarraSuperior, regresar } from '@/components/pantalla';
 import { PasosEstado, type Paso } from '@/components/pasos-estado';
+import { Plegable } from '@/components/plegable';
 import { PrecioArticulo } from '@/components/precio-articulo';
 import { ThemedText } from '@/components/themed-text';
-import { AvisoEjemplo, Boton, BotonRedondo, EtiquetaEstado, Tarjeta } from '@/components/ui';
-import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
-import { SIN_ESTADO, comoEsta, estadoParaGuardar, precioParaPublicar, useAjustes } from '@/datos/ajustes';
+import { AvisoEjemplo, BarraDeAcciones, Boton, BotonRedondo, EtiquetaEstado, Tarjeta } from '@/components/ui';
+import { Radius, Spacing, TocableMinimo, type ThemeColor } from '@/constants/theme';
+import { comoEsta, precioParaPublicar, useAjustes } from '@/datos/ajustes';
 import { hoy, useArticulo, useArticulos, useGuardar } from '@/datos/articulos';
-import { fechaCorta, fechaYHora, haceCuanto, pesos, pesosConSigno } from '@/datos/formato';
-import { diasSinVender, diasTipicosDeVenta, umbralEstancado, useValores } from '@/datos/inventario';
+import { useAvisos } from '@/datos/avisos';
+import { useCola } from '@/datos/cola';
+import { fechaCorta, haceCuanto, pesos, pesosConSigno } from '@/datos/formato';
+import { diasTipicosDeVenta, useValores } from '@/datos/inventario';
 import {
   NOMBRE_CANAL,
   NOMBRE_CONDICION,
@@ -42,27 +33,27 @@ import {
   diasEnVender,
   estadoDe,
   gananciaDe,
-  gastosDe,
   loQueTrae,
   nombreCategoria,
+  sinCodigo,
   sinVender,
   type Articulo,
 } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
 
-type HojaAbierta = null | 'publicar' | 'sinPublicar' | 'vender' | 'anuncio' | 'estado' | 'menu' | 'borrar';
+const SIN_SENAL = 'Quedó guardado en el celular. Al haber señal se manda solo y recibe su código para publicarlo.';
+
+type HojaAbierta = null | 'publicar' | 'sinPublicar' | 'vender' | 'menu' | 'borrar';
 
 export default function Ficha() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const articulo = useArticulo(Number(id));
   const { cargando } = useArticulos();
   const theme = useTheme();
-  if (articulo) return <FichaArticulo key={articulo.id} articulo={articulo} />;
+  if (articulo) return <FichaArticulo key={id} articulo={articulo} />;
   return (
     <SafeAreaView style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <View style={styles.barraSuperior}>
-        <BotonRedondo etiqueta="Regresar" Icono={ChevronLeft} onPress={regresar} />
-      </View>
+      <BarraSuperior />
       {cargando ? <ActivityIndicator color={theme.primario} /> : <ThemedText style={styles.margen}>Este artículo ya no está en la app.</ThemedText>}
     </SafeAreaView>
   );
@@ -75,27 +66,30 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
   const theme = useTheme();
   const [fotos, setFotos] = useFotos(articulo);
   const [hoja, setHoja] = useState<HojaAbierta>(null);
+  const [propuesta, setPropuesta] = useState<Propuesta | null>(null);
+  // Primero se contesta lo que propone Muse; mientras, los botones de abajo estorban.
+  const porContestar = useAvisos().some((a) => a.tipo === 'propuesta' && a.operacion_id === articulo.id);
+  const porMandar = useCola().some((x) => x.id === articulo.id);
   const { ocupado, error, setError, guardar } = useGuardar(articulo.id, () => setHoja(null));
-  const [estadoNuevo, setEstadoNuevo] = useState(SIN_ESTADO);
 
   const abrir = (h: HojaAbierta) => {
     setError(null);
     setHoja(h);
   };
-  const cerrar = () => abrir(null);
+  const cerrar = () => {
+    abrir(null);
+    setPropuesta(null);
+  };
 
   const estado = estadoDe(articulo);
   const loTengo = sinVender(articulo);
   const regla = valor?.medio ? precioParaPublicar(valor.medio.precio, comoEsta(articulo), ajustes) : null;
-  const ganancia = gananciaDe(articulo);
-  const dias = diasSinVender(articulo);
-  const estancado = dias != null && dias > umbralEstancado(articulos);
-  const tipico = diasTipicosDeVenta(articulos);
   // Lo que se cambia aquí queda igual en el servidor en ese momento, sin esperar a la siguiente sincronización.
   const alDia = sincronizado && articulo.actualizadoEn > sincronizado ? articulo.actualizadoEn : sincronizado;
 
   const pasarA = (paso: Paso) => {
     if (paso === 'vendido') abrir('vender');
+    else if (paso === 'publicado' && sinCodigo(articulo)) setError(SIN_SENAL);
     else if (paso === 'apartado') void guardar({ fecha_apartado: hoy() });
     else if (paso === 'publicado') {
       // Lo apartado que ya estaba publicado regresa a publicado con el mismo precio.
@@ -111,12 +105,13 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
     else setError(r.error);
   };
 
+  const datos = [articulo.marca, articulo.categoria && nombreCategoria(articulo.categoria), articulo.condicion && NOMBRE_CONDICION[articulo.condicion], loQueTrae(articulo)];
+
   return (
     <SafeAreaView edges={['top']} style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <View style={styles.barraSuperior}>
-        <BotonRedondo etiqueta="Regresar" Icono={ChevronLeft} onPress={regresar} />
+      <BarraSuperior>
         <BotonRedondo etiqueta="Más opciones" Icono={EllipsisVertical} onPress={() => abrir('menu')} />
-      </View>
+      </BarraSuperior>
 
       <ScrollView contentContainerStyle={styles.contenido}>
         {sonDeEjemplo ? <AvisoEjemplo /> : null}
@@ -124,27 +119,16 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
 
         <View style={[styles.margen, { gap: Spacing.xs }]}>
           <View style={styles.renglon}>
-            <CodigoArticulo id={articulo.id} />
-            {loTengo ? null : (
-              <View>
-                <EtiquetaEstado estado={estado} />
-              </View>
-            )}
+            {sinCodigo(articulo) ? null : <CodigoArticulo id={articulo.id} />}
+            {articulo.enlaceAnuncio ? <VerAnuncio enlace={articulo.enlaceAnuncio} /> : null}
+            {loTengo ? null : <EtiquetaEstado estado={estado} />}
           </View>
-          <ThemedText type="titulo" accessibilityRole="header">
+          <ThemedText type="subtitulo" accessibilityRole="header">
             {articulo.nombre}
           </ThemedText>
-          <ThemedText themeColor="textoSecundario">
-            {[articulo.marca, nombreCategoria(articulo.categoria), articulo.condicion && NOMBRE_CONDICION[articulo.condicion], loQueTrae(articulo)]
-              .filter(Boolean)
-              .join(' · ')}
+          <ThemedText type="chico" themeColor="textoSecundario">
+            {datos.filter(Boolean).join(' · ')}
           </ThemedText>
-          <View style={styles.renglon}>
-            <BadgeCheck size={14} color={theme.textoTenue} />
-            <ThemedText type="chico" themeColor="textoTenue">
-              Modelo verificado: {NOMBRE_VERIFICADO[articulo.verificadoPor].toLowerCase()}
-            </ThemedText>
-          </View>
         </View>
 
         {loTengo ? (
@@ -157,94 +141,61 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
             <MensajeError error={error} />
           </View>
         ) : null}
+        <AvisosArticulo
+          articulo={articulo}
+          tipico={diasTipicosDeVenta(articulos)}
+          onVenta={(p) => {
+            setPropuesta(p);
+            abrir('vender');
+          }}
+        />
 
-        {estancado ? (
-          <Tarjeta style={[styles.margen, styles.aviso, { borderColor: theme.destacado }]}>
-            <Clock size={IconSize.sm} color={theme.texto} />
-            <ThemedText style={{ flex: 1 }}>
-              Lleva {dias} días sin venderse{tipico != null ? `; normalmente vendes en ~${tipico}` : ''}. Considera bajarle el precio o publicarlo en otro lado.
-            </ThemedText>
-          </Tarjeta>
-        ) : null}
-
-        {estado === 'vendido' ? (
-          <Tarjeta style={[styles.margen, { gap: 2 }]}>
-            <ThemedText themeColor="textoSecundario">Ganancia</ThemedText>
-            <ThemedText type="titulo" style={{ color: ganancia == null ? theme.textoTenue : ganancia >= 0 ? theme.dinero : theme.peligro }}>
-              {ganancia == null ? 'Sin datos' : pesosConSigno(ganancia)}
-            </ThemedText>
-            <ThemedText type="chico" themeColor="textoSecundario">
-              {ganancia == null ? 'Falta en cuánto lo compraste: agrégalo en «Corregir datos».' : `${enCuantosDias(diasEnVender(articulo))}Ya está en Mis ventas.`}
-            </ThemedText>
-          </Tarjeta>
-        ) : null}
+        <Cuentas articulo={articulo} propuesta={regla?.precio ?? null} onPrecio={loTengo && !sinCodigo(articulo) ? () => abrir('publicar') : undefined} />
 
         {loTengo ? (
           <View style={styles.margen}>
-            <PrecioArticulo articulo={articulo} valor={valor} regla={regla} onPublicar={estado === 'inventario' ? () => abrir('publicar') : undefined} />
+            <PrecioArticulo articulo={articulo} valor={valor} />
           </View>
         ) : null}
 
-        <Tarjeta style={[styles.margen, { gap: Spacing.lg }]}>
-          {articulo.precioCompra != null ? (
-            <Fila titulo="Compra" valor={pesos(articulo.precioCompra)} detalle={[articulo.fechaCompra && fechaCorta(articulo.fechaCompra), articulo.lugarCompra]} />
-          ) : null}
-          {gastosDe(articulo) ? (
-            <Fila
-              titulo="Gastos"
-              valor={pesos(gastosDe(articulo))}
-              detalle={[articulo.envio ? `Envío ${pesos(articulo.envio)}` : null, articulo.otrosGastos ? `Otros ${pesos(articulo.otrosGastos)}` : null]}
-            />
-          ) : null}
-          {gastosDe(articulo) && costoDe(articulo) != null ? <Fila titulo="Te costó" valor={pesos(costoDe(articulo) ?? 0)} detalle={['Compra más gastos']} /> : null}
-          {articulo.fechaPublicado || articulo.precioPublicado ? (
-            <Fila
-              titulo="Publicado"
-              valor={articulo.precioPublicado ? pesos(articulo.precioPublicado) : 'Sin precio'}
-              detalle={[articulo.fechaPublicado && fechaCorta(articulo.fechaPublicado)]}
-              onCambiar={loTengo ? () => abrir('publicar') : undefined}
-            />
-          ) : null}
-          {articulo.fechaApartado && loTengo ? <Fila titulo="Apartado" detalle={[fechaCorta(articulo.fechaApartado)]} /> : null}
-          {articulo.precioVenta != null && articulo.fechaVenta ? (
-            <Fila titulo="Venta" valor={pesos(articulo.precioVenta)} detalle={[fechaCorta(articulo.fechaVenta), articulo.canal && NOMBRE_CANAL[articulo.canal]]} />
-          ) : null}
-          {articulo.fechaDescartado ? <Fila titulo="Descartado" detalle={[fechaCorta(articulo.fechaDescartado)]} /> : null}
-        </Tarjeta>
-
         {articulo.notas ? (
           <Tarjeta style={styles.margen}>
-            <ThemedText type="chico" themeColor="textoTenue">
+            <ThemedText type="chico" themeColor="textoSecundario">
               Notas
             </ThemedText>
             <ThemedText>{articulo.notas}</ThemedText>
           </Tarjeta>
         ) : null}
 
-        <View style={styles.margen}>
-          <HistorialCambios articulo={articulo} sonDeEjemplo={sonDeEjemplo} />
-        </View>
-        {alDia ? (
-          <ThemedText type="chico" themeColor="textoTenue" style={[styles.margen, { textAlign: 'center' }]}>
-            Sincronizado {haceCuanto(alDia)} · {fechaYHora(alDia)}
+        {sinCodigo(articulo) ? null : (
+          <View style={styles.margen}>
+            <HistorialCambios articulo={articulo} sonDeEjemplo={sonDeEjemplo} />
+          </View>
+        )}
+        {porMandar || alDia ? (
+          <ThemedText type="chico" themeColor="textoSecundario" style={[styles.margen, { textAlign: 'center' }]}>
+            {sinCodigo(articulo) ? SIN_SENAL : porMandar ? 'Guardado en el celular; se manda solo al haber señal' : `Sincronizado ${haceCuanto(alDia!)}`}
           </ThemedText>
         ) : null}
       </ScrollView>
 
-      {loTengo ? (
-        <SafeAreaView edges={['bottom']} style={[styles.acciones, { borderTopColor: theme.borde, backgroundColor: theme.fondo }]}>
-          <View style={{ flex: 1 }}>
-            <Boton texto="Crear anuncio" variante={estado === 'inventario' ? 'primario' : 'secundario'} onPress={() => abrir('anuncio')} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Boton texto="Lo vendí" variante={estado === 'inventario' ? 'secundario' : 'primario'} onPress={() => abrir('vender')} />
-          </View>
-        </SafeAreaView>
-      ) : null}
+      {!loTengo || porContestar ? null : sinCodigo(articulo) ? (
+        <BarraDeAcciones>
+          <Boton texto="Lo vendí" onPress={() => abrir('vender')} />
+        </BarraDeAcciones>
+      ) : estado === 'inventario' ? (
+        <BarraDeAcciones>
+          <Boton texto="Publicar" onPress={() => abrir('publicar')} />
+        </BarraDeAcciones>
+      ) : (
+        <BarraDeAcciones>
+          <Boton texto="Anuncio" variante="secundario" onPress={() => abrir('publicar')} />
+          <Boton texto="Lo vendí" onPress={() => abrir('vender')} />
+        </BarraDeAcciones>
+      )}
 
-      {hoja === 'publicar' ? <HojaPublicar articulo={articulo} regla={regla} onCerrar={cerrar} /> : null}
-      {hoja === 'vender' ? <HojaVender articulo={articulo} onCerrar={cerrar} /> : null}
-      {hoja === 'anuncio' ? <HojaAnuncio articulo={articulo} regla={regla} portada={fotos[0]} onCerrar={cerrar} /> : null}
+      {hoja === 'publicar' ? <HojaPublicar articulo={articulo} regla={regla} fotos={fotos} onCerrar={cerrar} /> : null}
+      {hoja === 'vender' ? <HojaVender articulo={articulo} propuesta={propuesta} onCerrar={cerrar} /> : null}
 
       <Hoja visible={hoja === 'sinPublicar'} titulo="¿Quitarlo de publicado?" onCerrar={cerrar}>
         <ThemedText themeColor="textoSecundario">
@@ -260,12 +211,6 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
         <Boton texto="Cancelar" variante="secundario" onPress={cerrar} />
       </Hoja>
 
-      <Hoja visible={hoja === 'estado'} titulo="Cómo está y qué trae" onCerrar={cerrar}>
-        <ElegirEstado titulo="¿Cómo está?" valor={estadoNuevo} onCambio={setEstadoNuevo} />
-        <MensajeError error={error} />
-        <Boton texto={ocupado ? 'Guardando…' : 'Guardar'} ocupado={ocupado} onPress={() => guardar(estadoParaGuardar(articulo, estadoNuevo))} />
-      </Hoja>
-
       <Hoja visible={hoja === 'menu'} titulo="Opciones" onCerrar={cerrar}>
         <OpcionMenu
           texto="Corregir datos"
@@ -273,14 +218,6 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
           onPress={() => {
             cerrar();
             router.push({ pathname: '/corregir/[id]', params: { id: String(articulo.id) } });
-          }}
-        />
-        <OpcionMenu
-          texto="Cambiar cómo está y qué trae"
-          Icono={ClipboardCheck}
-          onPress={() => {
-            setEstadoNuevo(comoEsta(articulo));
-            abrir('estado');
           }}
         />
         {estado === 'vendido' ? (
@@ -304,8 +241,84 @@ function FichaArticulo({ articulo }: { articulo: Articulo }) {
   );
 }
 
-const enCuantosDias = (dias: number | null) =>
-  dias == null ? '' : dias === 0 ? 'Se vendió el mismo día. ' : `Se vendió en ${dias} ${dias === 1 ? 'día' : 'días'}. `;
+/** Lo que costó, en cuánto está o se vendió, y lo que queda. Al abrirlo, de dónde sale cada número. */
+function Cuentas({ articulo: a, propuesta, onPrecio }: { articulo: Articulo; /** Con la regla de Pablo. */ propuesta: number | null; onPrecio?: () => void }) {
+  const costo = costoDe(a);
+  const vendido = a.fechaVenta !== null;
+  const precio = vendido ? a.precioVenta : (a.precioPublicado ?? a.precioAprobado ?? propuesta);
+  const queda = vendido ? gananciaDe(a) : precio != null && costo != null ? precio - costo : null;
+  const dias = diasEnVender(a);
+  const pagos = [
+    a.precioCompra != null ? ['Compra', pesos(a.precioCompra), [a.fechaCompra && fechaCorta(a.fechaCompra), a.lugarCompra]] : null,
+    a.envio ? ['Envío', pesos(a.envio), []] : null,
+    a.otrosGastos ? ['Otros gastos', pesos(a.otrosGastos), []] : null,
+    a.fechaPublicado ? ['Publicado', a.precioPublicado ? pesos(a.precioPublicado) : '', [fechaCorta(a.fechaPublicado)]] : null,
+    a.fechaApartado && !vendido ? ['Apartado', '', [fechaCorta(a.fechaApartado)]] : null,
+    a.fechaVenta ? ['Venta', a.precioVenta != null ? pesos(a.precioVenta) : '', [fechaCorta(a.fechaVenta), a.canal && NOMBRE_CANAL[a.canal], dias != null ? (dias ? `en ${dias} ${dias === 1 ? 'día' : 'días'}` : 'el mismo día') : null]] : null,
+    a.fechaDescartado ? ['Descartado', '', [fechaCorta(a.fechaDescartado)]] : null,
+  ].filter((x) => x !== null) as [string, string, (string | null)[]][];
+
+  return (
+    <Tarjeta style={[styles.margen, { gap: Spacing.sm, paddingBottom: Spacing.xs }]}>
+      <View style={styles.cuentas}>
+        <Dato titulo="Te costó" valor={costo != null ? pesos(costo) : 'Sin datos'} />
+        <Dato
+          titulo={vendido ? 'Lo vendiste en' : a.precioPublicado ? 'Publicado en' : a.precioAprobado || precio == null ? 'Tu precio' : 'Con tu regla'}
+          valor={precio != null ? pesos(precio) : onPrecio ? 'Ponlo' : 'Sin datos'}
+          color={precio != null || !onPrecio ? 'texto' : 'enlace'}
+          onPress={onPrecio}
+        />
+        <Dato
+          titulo={queda != null && queda < 0 ? (vendido ? 'Perdiste' : 'Perderías') : vendido ? 'Ganaste' : 'Ganarías'}
+          valor={queda != null ? (vendido ? pesosConSigno(queda) : pesos(Math.abs(queda))) : 'Sin datos'}
+          color={queda == null ? 'textoTenue' : queda >= 0 ? 'dinero' : 'peligro'}
+        />
+      </View>
+      <Plegable titulo="Detalle" detalle={`Modelo verificado: ${NOMBRE_VERIFICADO[a.verificadoPor].toLowerCase()}`}>
+        {pagos.map(([titulo, valor, detalle]) => (
+          <View key={titulo} style={styles.pago}>
+            <View style={{ flex: 1 }}>
+              <ThemedText>{titulo}</ThemedText>
+              {detalle.some(Boolean) ? (
+                <ThemedText type="chico" themeColor="textoSecundario">
+                  {detalle.filter(Boolean).join(' · ')}
+                </ThemedText>
+              ) : null}
+            </View>
+            <ThemedText type="cuerpoFuerte">{valor}</ThemedText>
+          </View>
+        ))}
+        {costo == null ? (
+          <ThemedText type="chico" themeColor="textoSecundario">
+            Falta en cuánto lo compraste: agrégalo en «Corregir datos».
+          </ThemedText>
+        ) : null}
+      </Plegable>
+    </Tarjeta>
+  );
+}
+
+function Dato({ titulo, valor, color = 'texto', onPress }: { titulo: string; valor: string; color?: ThemeColor; onPress?: () => void }) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityRole={onPress ? 'button' : 'text'}
+      accessibilityLabel={`${titulo} ${valor}${onPress ? '. Toca para cambiarlo' : ''}`}
+      disabled={!onPress}
+      onPress={onPress}
+      style={({ pressed }) => [styles.dato, { opacity: pressed ? 0.6 : 1 }]}>
+      <ThemedText type="chico" themeColor="textoSecundario" numberOfLines={1}>
+        {titulo}
+      </ThemedText>
+      <View style={styles.renglon}>
+        <ThemedText type="precio" themeColor={color} numberOfLines={1}>
+          {valor}
+        </ThemedText>
+        {onPress ? <Pencil size={14} color={theme.enlace} /> : null}
+      </View>
+    </Pressable>
+  );
+}
 
 /** El código que relaciona anuncio, venta e inventario. Al tocarlo se copia. */
 function CodigoArticulo({ id }: { id: number }) {
@@ -338,28 +351,16 @@ function CodigoArticulo({ id }: { id: number }) {
   );
 }
 
-function Fila({ titulo, valor, detalle, onCambiar }: { titulo: string; valor?: string; detalle: (string | null)[]; onCambiar?: () => void }) {
+function VerAnuncio({ enlace }: { enlace: string }) {
   const theme = useTheme();
-  const contenido = (
-    <>
-      <View style={{ flex: 1, gap: 2 }}>
-        <ThemedText type="cuerpoFuerte">{titulo}</ThemedText>
-        <ThemedText type="chico" themeColor="textoTenue">
-          {detalle.filter(Boolean).join(' · ')}
-        </ThemedText>
-      </View>
-      {valor ? <ThemedText type="precio">{valor}</ThemedText> : null}
-      {onCambiar ? <Pencil size={IconSize.sm} color={theme.textoSecundario} /> : null}
-    </>
-  );
-  if (!onCambiar) return <View style={styles.fila}>{contenido}</View>;
   return (
     <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={`${titulo} ${valor ?? ''}. Toca para cambiarlo`}
-      onPress={onCambiar}
-      style={({ pressed }) => [styles.fila, styles.tocable, { opacity: pressed ? 0.6 : 1 }]}>
-      {contenido}
+      accessibilityRole="link"
+      hitSlop={8}
+      onPress={() => void Linking.openURL(enlace)}
+      style={({ pressed }) => [styles.codigo, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
+      <ThemedText type="cuerpoFuerte">Ver anuncio</ThemedText>
+      <ExternalLink size={14} color={theme.textoSecundario} />
     </Pressable>
   );
 }
@@ -367,12 +368,6 @@ function Fila({ titulo, valor, detalle, onCambiar }: { titulo: string; valor?: s
 const styles = StyleSheet.create({
   contenedor: {
     flex: 1,
-  },
-  barraSuperior: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.sm,
   },
   contenido: {
     gap: Spacing.lg,
@@ -394,26 +389,18 @@ const styles = StyleSheet.create({
     borderRadius: Radius.pildora,
     paddingHorizontal: Spacing.md,
   },
-  fila: {
+  cuentas: {
     flexDirection: 'row',
-    alignItems: 'center',
     gap: Spacing.md,
   },
-  tocable: {
+  dato: {
+    flex: 1,
     minHeight: TocableMinimo,
+    justifyContent: 'center',
   },
-  aviso: {
+  pago: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: Spacing.sm,
-    borderWidth: 1,
-  },
-  acciones: {
-    flexDirection: 'row',
     gap: Spacing.md,
-    paddingHorizontal: Spacing.lg,
-    paddingTop: Spacing.md,
-    paddingBottom: Spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
 });

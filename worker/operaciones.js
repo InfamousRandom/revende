@@ -60,6 +60,18 @@ export function opcion(valor, campo, opciones) {
 }
 export const condicion = (valor) => opcion(valor, 'Condición', CONDICIONES);
 
+/** La dirección de un anuncio. De la de Facebook se quita lo que solo sirve para rastrear quién la abrió. */
+export function enlace(valor) {
+  const t = texto(valor, 'Enlace del anuncio', 2000);
+  if (!t) return null;
+  const url = URL.parse(/^https?:\/\//i.test(t) ? t : `https://${t}`);
+  if (!url || !url.hostname.includes('.')) fallar('Enlace del anuncio: pega la dirección completa, como https://www.facebook.com/marketplace/item/…');
+  if (/(^|\.)facebook\.com$/.test(url.hostname) && /^\/marketplace\/item\//.test(url.pathname)) url.search = '';
+  url.protocol = 'https:';
+  if (url.href.length > 500) fallar('Enlace del anuncio: máximo 500 caracteres');
+  return url.href;
+}
+
 // Sí, no o no se sabe (null). Del CSV llega como texto.
 function siONo(valor, campo) {
   if (valor === undefined || valor === null || valor === '') return null;
@@ -74,8 +86,10 @@ function siONo(valor, campo) {
 export const CAMPOS_OPERACION = [
   'producto_id', 'condicion', 'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado',
   'fecha_publicado', 'fecha_apartado', 'precio_venta', 'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn',
-  'precio_nuevo_ref', 'notas', 'fecha_descartado', 'verificado_por', 'trae_cargador', 'trae_caja',
+  'precio_nuevo_ref', 'notas', 'fecha_descartado', 'verificado_por', 'trae_cargador', 'trae_caja', 'enlace_anuncio', 'precio_aprobado',
 ];
+/** Lo que no se apunta en el historial del artículo. */
+const SIN_HISTORIAL = ['producto_id', 'precio_nuevo_ref', 'precio_aprobado'];
 
 /** Valida y limpia los campos presentes en `c` (los ausentes no se tocan). */
 export function limpiarOperacion(c) {
@@ -99,6 +113,7 @@ export function limpiarOperacion(c) {
     ['envio_mxn', 'Envío'],
     ['otros_gastos_mxn', 'Otros gastos'],
     ['precio_nuevo_ref', 'Precio nuevo de referencia'],
+    ['precio_aprobado', 'Precio para publicar'],
   ]) {
     if (hay(k)) o[k] = pesos(c[k], nombre);
   }
@@ -112,6 +127,7 @@ export function limpiarOperacion(c) {
     if (hay(k)) o[k] = fecha(c[k], nombre);
   }
   if (hay('lugar_compra')) o.lugar_compra = texto(c.lugar_compra, 'Lugar de compra');
+  if (hay('enlace_anuncio')) o.enlace_anuncio = enlace(c.enlace_anuncio);
   if (hay('notas')) o.notas = texto(c.notas, 'Notas', MAX_NOTAS);
   if (o.envio_mxn === null) o.envio_mxn = 0;
   if (o.otros_gastos_mxn === null) o.otros_gastos_mxn = 0;
@@ -142,7 +158,7 @@ export const situacionDe = (o) =>
 export const SELECT_OPERACION = `
   SELECT o.*, p.nombre AS producto, p.categoria, p.marca, p.modelo, p.codigo_barras,
     CASE WHEN o.fecha_venta IS NULL THEN 'inventario' ELSE 'vendido' END AS estado,
-    -- Estado de la app nativa (la web actual sigue usando estado).
+    -- En qué va, con detalle; la columna estado solo dice si ya se vendió.
     CASE WHEN o.fecha_venta IS NOT NULL THEN 'vendido'
          WHEN o.fecha_descartado IS NOT NULL THEN 'descartado'
          WHEN o.fecha_apartado IS NOT NULL THEN 'apartado'
@@ -173,7 +189,7 @@ export function insertarOperacion(env, o) {
 export function cambiarOperacion(env, antes, despues, origen = 'yo') {
   const cambian = CAMPOS_OPERACION.filter((k) => (antes[k] ?? null) !== (despues[k] ?? null));
   if (!cambian.length) return [];
-  const datos = Object.fromEntries(cambian.filter((k) => k !== 'producto_id' && k !== 'precio_nuevo_ref').map((k) => [k, [antes[k] ?? null, despues[k] ?? null]]));
+  const datos = Object.fromEntries(cambian.filter((k) => !SIN_HISTORIAL.includes(k)).map((k) => [k, [antes[k] ?? null, despues[k] ?? null]]));
   if (cambian.includes('producto_id')) datos.producto = [antes.producto ?? null, despues.producto ?? null];
   if (situacionDe(antes) !== situacionDe(despues)) datos.situacion = [situacionDe(antes), situacionDe(despues)];
   const cambio = env.DB.prepare(`UPDATE operaciones SET ${cambian.map((k) => `${k} = ?`).join(', ')}, actualizado_en = ${AHORA} WHERE id = ?`).bind(

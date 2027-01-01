@@ -9,7 +9,7 @@ import { Platform } from 'react-native';
 import * as api from './api';
 import type { CambioApi } from './api';
 import { leerEtiqueta, reducirFoto } from './escaneo';
-import { buscar, buscarPorLectura, indexar, type CartaPokemon, type GuiaCruda, type Indice } from './pokemon';
+import { buscar, buscarPorLectura, exactas, indexar, numerosEn, type CartaPokemon, type GuiaCruda, type Indice } from './pokemon';
 
 export type EstadoGuia = {
   /** Todavía no se sabe si hay guía en el celular. */
@@ -144,6 +144,37 @@ export async function buscarCartas(nombre: string, numero: string): Promise<Hall
     precios: c.precios.map((p) => ({ ...p, variante: VARIANTES_SERVIDOR[p.variante] ?? p.variante })),
   }));
   return { cartas, total: cartas.length, fuente: 'servidor', cambio: r.datos.cambio, fecha: r.datos.cartas[0]?.actualizado ?? null, error: null };
+}
+
+// ---------- Cámara en vivo: siempre con la guía del celular, para que el precio salga al instante
+
+/** ¿Ya hay guía? Si no, la baja; con una de otro día se contesta de una vez y se actualiza después. */
+export async function guiaLista(): Promise<boolean> {
+  await abrirGuia();
+  const refrescada = refrescarGuia();
+  if (!indice) await refrescada;
+  return indice !== null;
+}
+
+/** Las cartas que son justo esa, con el tipo de cambio de la guía. */
+export const cartasExactas = (nombre: string, numero: string) => ({
+  hallada: indice ? exactas(indice, nombre, numero) : { cartas: [], completo: false },
+  cambio: estado.cambio,
+});
+
+/** El número que no leyó la IA, en lo que lee el celular viendo la carta de cerca. */
+export function numeroDeCerca(nombre: string, lineas: string[]): string | null {
+  return numerosEn(lineas).find((n) => cartasExactas(nombre, n).hallada.cartas.length > 0) ?? null;
+}
+
+/** Sin señal: la carta que el celular lee solo, si no hay duda de cuál es. */
+export function cartaSinSenal(lineas: string[]): { nombre: string; numero: string } | null {
+  if (!indice) return null;
+  const { cartas, segura } = buscarPorLectura(indice, lineas);
+  const numeros = numerosEn(lineas);
+  if (!segura || numeros.length !== 1) return null;
+  const suya = cartas.find((c) => cartasExactas(c.nombre, numeros[0]).hallada.cartas.some((x) => x.id === c.id));
+  return suya ? { nombre: suya.nombre.replace(/ ?[([].*$/, ''), numero: numeros[0] } : null;
 }
 
 const VARIANTES_SERVIDOR: Record<string, string> = {

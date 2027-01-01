@@ -1,5 +1,5 @@
 /** Qué le ha pasado a un artículo, cuándo y quién lo cambió. Se pide al servidor solo al abrirlo. */
-import { ChevronDown, ChevronUp } from 'lucide-react-native';
+import { ChevronDown, ChevronUp } from '@/components/iconos';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 

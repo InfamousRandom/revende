@@ -6,19 +6,19 @@ import { CamposVenta, ventaVacia } from '@/components/campos-venta';
 import { ElegirFecha } from '@/components/elegir-fecha';
 import { ElegirFotos } from '@/components/elegir-fotos';
 import { ElegirProducto, type Sugerencia } from '@/components/elegir-producto';
-import { Campo, EntradaTexto, MensajeError } from '@/components/formulario';
+import { Campo, EntradaTexto } from '@/components/formulario';
 import { CampoPesos, Hoja, OpcionMenu } from '@/components/hoja';
 import { PantallaFormulario } from '@/components/pantalla';
 import { ThemedText } from '@/components/themed-text';
-import { AvisoEjemplo, Boton } from '@/components/ui';
+import { AvisoEjemplo } from '@/components/ui';
 import { Spacing } from '@/constants/theme';
 import { nuevaClave, useArticulos } from '@/datos/articulos';
 import { fechaCorta, pesos } from '@/datos/formato';
-import { subirFotos } from '@/datos/fotos';
+import { guardarFotos } from '@/datos/cola';
 import { dice, productosDe } from '@/datos/inventario';
 import { codigoDe, costoDe, sinVender, type Articulo } from '@/datos/tipos';
 import { mismoModelo } from '@/datos/ventas';
-import { CircleCheck, Plus } from 'lucide-react-native';
+import { CircleCheck, Plus } from '@/components/iconos';
 
 const MAX_FOTOS = 3;
 const abrir = (id: number) => router.replace({ pathname: '/articulo/[id]', params: { id: String(id) } });
@@ -30,7 +30,7 @@ const cualEs = (a: Articulo) => {
 
 /** Apuntar algo que ya se vendió. Si es un artículo del inventario, se marca vendido ese y no se apunta dos veces. */
 export default function NuevaVenta() {
-  const { articulos, sonDeEjemplo, registrar, actualizar, refrescar } = useArticulos();
+  const { articulos, sonDeEjemplo, registrar, actualizar } = useArticulos();
   const [clave] = useState(nuevaClave);
   const [nombre, setNombre] = useState('');
   const [elegida, setElegida] = useState<Sugerencia | null>(null);
@@ -44,8 +44,6 @@ export default function NuevaVenta() {
   const [ocupado, setOcupado] = useState(false);
   /** Hay algo parecido y falta que Pablo diga si es lo mismo. */
   const [duda, setDuda] = useState<{ tipo: 'inventario' | 'repetida'; articulos: Articulo[] } | null>(null);
-  /** La venta quedó, pero no todas sus fotos. */
-  const [sinFotos, setSinFotos] = useState<{ id: number; error: string } | null>(null);
 
   const tengo = articulos.filter(sinVender);
   const delInventario = elegida?.id.startsWith('a') ? tengo.find((a) => a.id === Number(elegida.id.slice(1))) : undefined;
@@ -97,11 +95,9 @@ export default function NuevaVenta() {
       return setError(r.error);
     }
     const { id } = r.datos;
-    const fallo = fotos.length && !sonDeEjemplo ? await subirFotos(id, fotos) : null;
-    if (fotos.length) await refrescar(id);
+    if (fotos.length && !sonDeEjemplo) await guardarFotos(id, fotos);
     setOcupado(false);
-    if (fallo) setSinFotos({ id, error: fallo });
-    else abrir(id);
+    abrir(id);
   };
 
   return (
@@ -170,13 +166,6 @@ export default function NuevaVenta() {
             />
           ))}
           <OpcionMenu texto={duda.tipo === 'inventario' ? 'No, es otro' : 'Es otra: guardarla'} Icono={Plus} onPress={() => guardar('otra')} />
-        </Hoja>
-      ) : null}
-      {sinFotos ? (
-        <Hoja visible titulo="La venta quedó guardada" onCerrar={() => abrir(sinFotos.id)}>
-          <MensajeError error={sinFotos.error} />
-          <ThemedText themeColor="textoSecundario">Puedes agregar las fotos que faltan desde el artículo.</ThemedText>
-          <Boton texto="Abrir el artículo" onPress={() => abrir(sinFotos.id)} />
         </Hoja>
       ) : null}
     </PantallaFormulario>

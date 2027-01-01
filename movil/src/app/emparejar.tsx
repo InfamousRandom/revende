@@ -1,5 +1,5 @@
 import { Image } from 'expo-image';
-import { FlaskConical, KeyRound } from 'lucide-react-native';
+import { FlaskConical, KeyRound } from '@/components/iconos';
 import { useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';

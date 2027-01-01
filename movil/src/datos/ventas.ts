@@ -1,6 +1,6 @@
 /** "Vendí $X": la última venta propia de ese mismo modelo. Sin internet; el servidor compara igual (`mismoArticulo` en worker/coincide.js). */
-import { normal } from './formato';
-import type { Articulo } from './tipos';
+import { diasEntre, normal } from './formato';
+import type { Articulo, OperacionApi } from './tipos';
 
 const lista = (t: string) => new Set(t.split(/\s+/).filter(Boolean));
 // Dicen qué es, no cuál.
@@ -135,9 +135,25 @@ function iguales(x: ReturnType<typeof partes>, y: ReturnType<typeof partes>): bo
   return !falta;
 }
 
-/** La venta más reciente de ese modelo; null si nunca se ha vendido. */
-export function ultimaVenta(articulos: Articulo[], nombre: string): { precio: number; fecha: string; veces: number } | null {
-  const ventas = articulos.filter((a) => a.fechaVenta && a.precioVenta != null && mismoModelo(a.nombre, nombre));
+const UN_ANIO = 365 * 86_400_000;
+const mediana = (numeros: number[]) => {
+  const orden = [...numeros].sort((a, b) => a - b);
+  const mitad = Math.floor(orden.length / 2);
+  return Math.round(orden.length % 2 ? orden[mitad] : (orden[mitad - 1] + orden[mitad]) / 2);
+};
+/** Tus ventas de ese modelo en el último año, con lo que ya está en el celular: salen al instante, sin esperar al servidor. */
+export function resumenDeVentas(operaciones: OperacionApi[], nombre: string) {
+  const desde = new Date(Date.now() - UN_ANIO).toISOString().slice(0, 10);
+  const ventas = operaciones.filter((o) => o.precio_venta != null && o.fecha_venta && o.fecha_venta >= desde && mismoModelo(o.producto, nombre));
+  if (!ventas.length) return null;
+  const precios = ventas.map((o) => o.precio_venta!);
+  const dias = ventas.flatMap((o) => (o.fecha_compra ? [diasEntre(o.fecha_compra, o.fecha_venta!)] : []));
+  return { rango: { n: precios.length, mediana: mediana(precios), min: Math.min(...precios), max: Math.max(...precios) }, diasMediana: dias.length ? mediana(dias) : null };
+}
+
+/** La venta más reciente de ese modelo; null si nunca se ha vendido. De una tarjeta, `exacta`: otro número ya es otra. */
+export function ultimaVenta(articulos: Articulo[], nombre: string, exacta = false): { precio: number; fecha: string; veces: number } | null {
+  const ventas = articulos.filter((a) => a.fechaVenta && a.precioVenta != null && (exacta ? normal(a.nombre) === normal(nombre) : mismoModelo(a.nombre, nombre)));
   if (!ventas.length) return null;
   const ultima = ventas.reduce((m, a) => (a.fechaVenta! > m.fechaVenta! || (a.fechaVenta === m.fechaVenta && a.id > m.id) ? a : m));
   return { precio: ultima.precioVenta!, fecha: ultima.fechaVenta!, veces: ventas.length };

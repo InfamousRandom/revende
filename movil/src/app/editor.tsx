@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { ChevronLeft, Crop, Eraser, Redo2, RotateCw, Square, Trash2, Undo2 } from 'lucide-react-native';
+import { ChevronLeft, Crop, Eraser, Redo2, RotateCw, Square, Trash2, Undo2 } from '@/components/iconos';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -9,6 +9,7 @@ import { ThemedText } from '@/components/themed-text';
 import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import * as api from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
+import { guardarFotos } from '@/datos/cola';
 import { PUEDE_QUITAR_FONDO, descargarFoto, girar, quitarFondo, recortar } from '@/datos/editor';
 import { prepararParaGuardar } from '@/datos/escaneo';
 import { useTheme } from '@/hooks/use-theme';
@@ -72,16 +73,19 @@ export default function Editor() {
     // Sin cambios en una foto guardada: no hay nada que subir.
     if (fotoId != null && indice === 0) return router.back();
     setOcupado('Guardando…');
-    const lista = await prepararParaGuardar(actual, png);
-    const subida = await api.subirFoto(operacionId, lista, png ? 'image/png' : 'image/jpeg');
+    const tipo = png ? 'image/png' : 'image/jpeg';
+    // La nueva sube sola mientras Pablo sigue; la que reemplaza a otra espera, para no quedarse sin ninguna.
+    if (fotoId == null) {
+      await guardarFotos(operacionId, [actual], tipo);
+      return router.back();
+    }
+    const subida = await api.subirFoto(operacionId, await prepararParaGuardar(actual, png), tipo);
     if (!subida.ok) {
       setOcupado(null);
       return setError(subida.error);
     }
-    if (fotoId != null) {
-      if (p.portada === '1') await api.hacerPortada(subida.datos.foto.id);
-      await api.borrarFoto(fotoId);
-    }
+    if (p.portada === '1') await api.hacerPortada(subida.datos.foto.id);
+    await api.borrarFoto(fotoId);
     await refrescar(operacionId);
     setOcupado(null);
     router.back();

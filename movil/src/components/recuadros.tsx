@@ -2,15 +2,16 @@
  * Lo que se dibuja sobre la cámara en vivo: el recuadro de cada objeto, "Vendí" en la esquina izquierda, "Medio" en la
  * derecha y el nombre abajo. Se mueven con la imagen sin volver a pintar la pantalla.
  */
-import { BadgeCheck } from 'lucide-react-native';
+import { BadgeCheck } from '@/components/iconos';
 import type { ReactNode } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import Animated, { Easing, useAnimatedReaction, useAnimatedStyle, useDerivedValue, useSharedValue, withTiming, type SharedValue } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
 import { Colors, Radius, Spacing } from '@/constants/theme';
-import type { Objeto } from '@/datos/toma';
 import { pesos } from '@/datos/formato';
+import { faltaDe } from '@/datos/tarjetas-vivo';
+import { valorDe, type Objeto } from '@/datos/toma';
 import type { Posiciones } from '@/vivo/lector';
 import { ANCHO } from '@/vivo/motor';
 
@@ -115,10 +116,11 @@ export function Recuadro({
   const dondeMedio = useAnimatedStyle(() => ({ opacity: seVe.get(), transform: [{ translateX: letreros.get().mx }, { translateY: letreros.get().my }] }));
   const dondeNombre = useAnimatedStyle(() => ({ opacity: seVe.get(), transform: [{ translateX: letreros.get().nx }, { translateY: letreros.get().ny }] }));
 
-  const { principal, corto, rango, anuncios } = precioCorto(o);
+  const { principal, corto, rango, nota, hay } = precioCorto(o);
   // Que los letreros no se extiendan mucho más que su objeto: al lado suele haber otro.
   const suAncho = (o.ancho / ANCHO) * ancho;
-  const notas = compacto || !rango ? [] : suAncho < 150 ? [rango, anuncios] : [`${rango} · ${anuncios}`];
+  const juntas = [rango, nota].filter((n) => n !== undefined);
+  const notas = compacto ? [] : suAncho < 150 ? juntas : juntas.length ? [juntas.join(' · ')] : [];
   return (
     <>
       <Animated.View style={[styles.caja, { borderColor: o.verificado ? C.dinero : C.destacado }, caja]} />
@@ -130,7 +132,7 @@ export function Recuadro({
         </Animated.View>
       ) : null}
       <Animated.View onLayout={alMedirMedio} style={[styles.letrero, styles.oscuro, dondeMedio]}>
-        <ThemedText type="etiqueta" style={{ color: o.ebay?.rango ? C.texto : C.destacado, textAlign: 'right' }}>
+        <ThemedText type="etiqueta" style={{ color: hay ? C.texto : C.destacado, textAlign: 'right' }}>
           {compacto ? corto : principal}
         </ThemedText>
         {notas.map((n) => (
@@ -139,19 +141,22 @@ export function Recuadro({
           </ThemedText>
         ))}
       </Animated.View>
-      <Animated.View onLayout={alMedirNombre} style={[styles.letrero, styles.oscuro, styles.nombre, { maxWidth: Math.max(compacto ? 104 : 160, suAncho + 8) }, dondeNombre]}>
-        {/* Sin espacio, lo aproximado se nota en el "prov." del precio y en el color del recuadro. */}
-        {compacto && !o.verificado ? null : <Seguro verificado={o.verificado !== null} />}
-        <ThemedText type="etiqueta" numberOfLines={2} style={{ color: C.texto, flexShrink: 1 }}>
-          {o.nombre}
-        </ThemedText>
-      </Animated.View>
+      {/* Pegadas unas a otras, el nombre taparía a la de abajo; en la carta ya viene impreso. */}
+      {compacto && o.tipo !== 'aparatos' ? null : (
+        <Animated.View onLayout={alMedirNombre} style={[styles.letrero, styles.oscuro, styles.nombre, { maxWidth: Math.max(compacto ? 104 : 160, suAncho + 8) }, dondeNombre]}>
+          {/* Sin espacio, lo aproximado se nota en el "prov." del precio y en el color del recuadro. */}
+          {compacto && !o.verificado ? null : <MarcaSeguro verificado={o.verificado !== null} />}
+          <ThemedText type="etiqueta" numberOfLines={2} style={{ color: C.texto, flexShrink: 1 }}>
+            {o.nombre}
+          </ThemedText>
+        </Animated.View>
+      )}
     </>
   );
 }
 
 /** Marca de verificado, o "Aprox." si solo se reconoció por cómo se ve. */
-export function Seguro({ verificado }: { verificado: boolean }): ReactNode {
+export function MarcaSeguro({ verificado }: { verificado: boolean }): ReactNode {
   if (verificado) return <BadgeCheck size={14} color={C.dinero} />;
   return (
     <View style={styles.aprox}>
@@ -163,21 +168,33 @@ export function Seguro({ verificado }: { verificado: boolean }): ReactNode {
 }
 
 /** El precio medio en pocas palabras, y en menos si no hay espacio. Sin datos se dice; nunca se inventa. */
-export function precioCorto(o: Objeto): { principal: string; corto: string; rango?: string; anuncios?: string } {
-  if (o.precio === 'sin-modelo') return { principal: '¿Cuál modelo es?', corto: '¿Cuál es?' };
+export function precioCorto(o: Objeto): { principal: string; corto: string; rango?: string; nota?: string; hay?: boolean } {
+  if (o.precio === 'sin-modelo') return queFalta(o);
   if (o.precio === 'buscando') return { principal: 'Buscando precio…', corto: 'Buscando…' };
+  if (o.precio === 'sin-respuesta' && o.carta) return { principal: 'Faltan los precios', corto: 'Sin precios' };
   if (o.precio === 'sin-respuesta') return { principal: 'Precio: sin respuesta', corto: 'Sin respuesta' };
-  const r = o.ebay?.rango;
-  if (!r && !o.verificado && o.ebay?.versiones?.length) return { principal: '¿Cuál versión es?', corto: '¿Cuál es?' };
-  if (!r) return { principal: 'Medio: sin datos', corto: 'Sin datos' };
-  const medio = pesos(r.mediana);
+  const v = valorDe(o);
+  if (!v && !o.verificado && o.ebay?.versiones?.length) return { principal: '¿Cuál versión es?', corto: '¿Cuál es?' };
+  if (!v) return { principal: 'Medio: sin datos', corto: 'Sin datos' };
+  const medio = pesos(v.medio);
   return {
     // Mientras no se sepa el modelo exacto, el precio es provisional.
     principal: `${o.verificado ? 'Medio' : 'Medio prov.'} ${medio}`,
     corto: o.verificado ? `Medio ${medio}` : `${medio} prov.`,
-    rango: `${pesos(r.min)}–${pesos(r.max)}`,
-    anuncios: `${o.ebay!.cuentan} anuncios`,
+    rango: v.min < v.max ? `${pesos(v.min)}–${pesos(v.max)}` : undefined,
+    nota: v.nota,
+    hay: true,
   };
+}
+
+/** Qué hace falta para saber cuál es. */
+function queFalta({ carta, deportiva }: Objeto): { principal: string; corto: string } {
+  if (carta) return carta.opciones.length ? { principal: '¿Cuál carta es?', corto: '¿Cuál es?' } : { principal: 'Acércate al número', corto: 'Acércate' };
+  const falta = deportiva && faltaDe(deportiva);
+  if (falta === 'reverso') return { principal: 'Voltéala: falta el número', corto: 'Voltéala' };
+  if (falta === 'calificacion') return { principal: 'Falta ver la calificación', corto: '¿Cuánto sacó?' };
+  if (falta === 'datos') return { principal: 'Acércate: faltan datos', corto: 'Acércate' };
+  return { principal: '¿Cuál modelo es?', corto: '¿Cuál es?' };
 }
 
 const styles = StyleSheet.create({

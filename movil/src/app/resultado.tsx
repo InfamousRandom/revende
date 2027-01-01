@@ -1,33 +1,37 @@
 import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
-import { BadgeCheck, Calculator, ExternalLink, History, Search, Store, TrendingDown, TrendingUp, WifiOff, X } from 'lucide-react-native';
-import { useMemo, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useState } from 'react';
+import { Linking, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { Calculadora, useCuenta } from '@/components/calculadora';
 import { CampoBusqueda } from '@/components/campo-busqueda';
-import { CampoPesos, Hoja } from '@/components/hoja';
 import { ElegirModelo } from '@/components/elegir-modelo';
+import { Hoja } from '@/components/hoja';
 import { TarjetaAutenticidad, TarjetaInsight } from '@/components/ia';
+import { Camera, PencilLine, RefreshCw, ScanLine, Search, WifiOff } from '@/components/iconos';
+import { deGoogle, ListaOfertas } from '@/components/ofertas';
+import { BarraSuperior } from '@/components/pantalla';
 import { PantallaVacia } from '@/components/pantalla-vacia';
-import { PrecioMedio } from '@/components/precio-medio';
+import { Plegable } from '@/components/plegable';
+import { DeMarketplace, DetalleMedio, useMedio } from '@/components/precio-medio';
+import { PreciosVistos } from '@/components/precios-vistos';
 import { ThemedText } from '@/components/themed-text';
-import { AvisoEjemplo, Boton, Destacado, Miniatura, Pildora, Tarjeta, VerAnuncio } from '@/components/ui';
+import { AvisoEjemplo, BarraDeAcciones, Boton, BotonRedondo, Pildora, Seguro, Tarjeta } from '@/components/ui';
 import { FUNCIONES } from '@/constants/funciones';
-import { Fonts, IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
+import { IconSize, Radius, Spacing, TocableMinimo } from '@/constants/theme';
 import { SIN_ESTADO, type EstadoArticulo } from '@/datos/ajustes';
-import * as api from '@/datos/api';
-import type { CapturaApi, OfertaApi } from '@/datos/api';
+import type { CapturaApi, PrecioVisto } from '@/datos/api';
 import { useArticulos } from '@/datos/articulos';
-import { completarResultado, PASOS, recordarModelo, useBusqueda, type Entrada, type Resultado as DatosResultado } from '@/datos/busqueda';
+import { completarResultado, PASOS, recordarModelo, useBusqueda, type Entrada, type FuentePrecio, type Resultado as DatosResultado } from '@/datos/busqueda';
 import { precioDeReventa } from '@/datos/decision';
-import { fechaCorta, pesos } from '@/datos/formato';
-import { guardarPendiente, leerPendiente } from '@/datos/pendientes';
+import { fechaCorta, haceCuanto, pesos } from '@/datos/formato';
 import { leerElemento } from '@/datos/lote';
-import { NOMBRE_CONDICION, NOMBRE_VERIFICADO, type Condicion } from '@/datos/tipos';
+import { guardarPendiente, leerPendiente } from '@/datos/pendientes';
+import { abrirCamara } from '@/datos/preferencias';
+import { confirmarReciente, leerReciente } from '@/datos/recientes';
+import { NOMBRE_VERIFICADO } from '@/datos/tipos';
 import { useTheme } from '@/hooks/use-theme';
-
-const VISIBLES = 6;
 
 type Parametros = {
   consulta?: string;
@@ -36,15 +40,18 @@ type Parametros = {
   extra?: string;
   /** Cuál aparato de la foto, si se ven varios. */
   objeto?: string;
+  /** Lo que ya se buscó: hecho sin señal, de un lote o de las búsquedas recientes. */
   pendiente?: string;
   lote?: string;
+  reciente?: string;
   /** 'vivo': se abrió desde la cámara en vivo, y al cerrar se regresa a ella. */
   desde?: string;
 };
 
+const NADA = { consulta: undefined, codigo: undefined, foto: undefined, extra: undefined, objeto: undefined, pendiente: undefined, reciente: undefined };
 // Buscar otro nombre sin perder las fotos ya tomadas (se guardan con el artículo si se compra).
 function corregirNombre(consulta: string, foto?: string | null, extra?: string) {
-  router.setParams({ consulta, foto: foto ?? undefined, extra, codigo: undefined, objeto: undefined, pendiente: undefined });
+  router.setParams({ ...NADA, consulta, foto: foto ?? undefined, extra });
 }
 
 /**
@@ -56,7 +63,14 @@ export default function Resultado() {
   // Artículo del lote: se ve lo que ya se buscó; el modelo se confirma en la lista del lote.
   const delLote = p.lote ? leerElemento(p.lote)?.resultado : undefined;
   if (delLote) return <VistaResultado r={delLote} entrada={{ tipo: 'texto', consulta: delLote.nombre }} soloVer />;
-  // Búsqueda guardada sin señal que ya se hizo: se muestra su resultado sin volver a buscar.
+  const reciente = p.reciente ? leerReciente(p.reciente) : undefined;
+  if (reciente) {
+    const r = reciente.resultado;
+    // Lo que solo se reconoció por la foto se vuelve a reconocer; su nombre todavía no es seguro.
+    const actualizar = () =>
+      router.setParams({ ...NADA, ...(!r.verificado && r.foto ? { foto: r.foto } : r.codigo ? { codigo: r.codigo, foto: r.foto ?? undefined } : { consulta: r.nombre, foto: r.foto ?? undefined }) });
+    return <VistaResultado key={reciente.id} r={r} entrada={{ tipo: 'texto', consulta: r.nombre }} deAntes={reciente.fecha} onActualizar={actualizar} />;
+  }
   const guardada = p.pendiente ? leerPendiente(p.pendiente) : undefined;
   if (guardada?.resultado) {
     const extraGuardado = guardada.entrada.tipo === 'foto' ? JSON.stringify(guardada.entrada.extra ?? []) : undefined;
@@ -81,120 +95,145 @@ function leerExtra(extra?: string): string[] {
 
 function Flujo({ entrada, foto, extra }: { entrada: Entrada; foto?: string; extra?: string }) {
   const { sonDeEjemplo } = useArticulos();
-  const { paso, resultado, error, sinConexion } = useBusqueda(entrada, sonDeEjemplo);
+  const { paso, resultado, deAntes, error, sinConexion } = useBusqueda(entrada, sonDeEjemplo);
 
-  if (error) return <Falla error={error} entrada={entrada} sinConexion={sinConexion} />;
-  if (!resultado) return <Procesando entrada={entrada} paso={paso} />;
+  if (!resultado) return error ? <Falla error={error} entrada={entrada} foto={foto} extra={extra} sinConexion={sinConexion} /> : <Esperando entrada={entrada} paso={paso} foto={foto} />;
   // Al corregir el nombre se busca por texto, pero la foto sigue siendo la del artículo.
-  return <VistaResultado r={resultado.foto || !foto ? resultado : { ...resultado, foto }} entrada={entrada} extra={extra} />;
+  return <VistaResultado r={foto ? { ...resultado, foto: entrada.tipo === 'foto' ? resultado.foto : foto } : resultado} entrada={entrada} extra={extra} deAntes={deAntes} sinSenal={sinConexion} />;
 }
 
-function Procesando({ entrada, paso }: { entrada: Entrada; paso: number }) {
+/** Cerrar regresa a la cámara en vivo si de ahí se abrió; si no, al principio. */
+function Cerrar({ children }: { children?: React.ReactNode }) {
+  const { desde } = useLocalSearchParams<Parametros>();
+  return (
+    <BarraSuperior cerrar onSalir={() => (desde === 'vivo' || !router.canDismiss() ? (router.canGoBack() ? router.back() : router.replace('/')) : router.dismissAll())}>
+      {children}
+    </BarraSuperior>
+  );
+}
+
+/** Mientras se sabe qué es: la misma forma del resultado, para que no brinque al llegar. */
+function Esperando({ entrada, paso, foto }: { entrada: Entrada; paso: number; foto?: string }) {
   const theme = useTheme();
   const pasos = PASOS[entrada.tipo];
-
+  const uri = entrada.tipo === 'foto' ? entrada.uri : foto;
   return (
-    <SafeAreaView style={[styles.contenedor, styles.centrado, { backgroundColor: theme.fondo }]}>
-      {entrada.tipo === 'foto' && entrada.uri ? (
-        <Image source={{ uri: entrada.uri }} style={styles.procesandoFoto} contentFit="cover" />
-      ) : (
-        <ThemedText type="subtitulo" style={{ textAlign: 'center' }}>
-          «{entrada.tipo === 'texto' ? entrada.consulta : entrada.tipo === 'codigo' ? entrada.codigo : ''}»
-        </ThemedText>
-      )}
-      <View style={styles.pasos} accessibilityRole="progressbar" aria-valuenow={paso + 1} aria-valuemax={pasos.length}>
-        {pasos.map((nombre, i) => (
-          <View key={nombre} style={[styles.segmento, { backgroundColor: i <= paso ? theme.primario : theme.superficieAlta }]} />
-        ))}
+    <SafeAreaView edges={['top']} style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
+      <Cerrar />
+      <View style={styles.contenido}>
+        <View style={styles.encabezado}>
+          {uri ? <Image source={{ uri }} style={[styles.foto, { backgroundColor: theme.superficie }]} contentFit="cover" /> : null}
+          <View style={{ flex: 1, gap: Spacing.sm }}>
+            <ThemedText type="subtitulo" aria-live="polite">
+              {pasos[Math.min(paso, pasos.length - 1)]}…
+            </ThemedText>
+            <View style={styles.pasos} accessibilityRole="progressbar" aria-valuenow={paso + 1} aria-valuemax={pasos.length}>
+              {pasos.map((nombre, i) => (
+                <View key={nombre} style={[styles.paso, { backgroundColor: i <= paso ? theme.primario : theme.superficieAlta }]} />
+              ))}
+            </View>
+          </View>
+        </View>
+        <View style={[styles.hueco, { height: 190, backgroundColor: theme.superficie }]} />
+        <View style={[styles.hueco, { height: 260, backgroundColor: theme.superficie }]} />
       </View>
-      <ThemedText type="cuerpoFuerte" themeColor="textoSecundario" aria-live="polite">
-        {pasos[paso]}…
-      </ThemedText>
     </SafeAreaView>
   );
 }
 
-function Falla({ error, entrada, sinConexion }: { error: string; entrada: Entrada; sinConexion: boolean }) {
+function Falla({ error, entrada, foto, extra, sinConexion }: { error: string; entrada: Entrada; foto?: string; extra?: string; sinConexion: boolean }) {
   const theme = useTheme();
   const [guardando, setGuardando] = useState(false);
+  const [nombre, setNombre] = useState(entrada.tipo === 'texto' ? entrada.consulta : '');
   const guardar = async () => {
     setGuardando(true);
     await guardarPendiente(entrada);
     router.dismissAll();
-    router.navigate('/buscar');
+    router.push('/buscar');
   };
+  const deFoto = entrada.tipo === 'foto';
+  const uri = deFoto ? entrada.uri : foto;
+  const mas = deFoto ? JSON.stringify(entrada.extra ?? []) : extra;
   return (
     <SafeAreaView style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <BarraSuperior />
+      <Cerrar />
       <PantallaVacia Icono={sinConexion ? WifiOff : Search} titulo={sinConexion ? 'Sin señal' : 'No encontramos el artículo'} texto={error} />
       <View style={styles.falla}>
-        {sinConexion ? (
-          <View style={{ marginBottom: Spacing.lg }}>
-            <Boton texto={guardando ? 'Guardando…' : 'Buscar cuando vuelva la señal'} onPress={guardar} />
-          </View>
-        ) : null}
+        {sinConexion ? <Boton texto={guardando ? 'Guardando…' : 'Buscar cuando vuelva la señal'} ocupado={guardando} onPress={guardar} /> : null}
         <CampoBusqueda
           etiqueta="Escribir el nombre o modelo"
           placeholder="Escribe el nombre o modelo"
-          valorInicial={entrada.tipo === 'texto' ? entrada.consulta : ''}
-          onBuscar={(consulta) => corregirNombre(consulta, entrada.tipo === 'foto' ? entrada.uri : null, entrada.tipo === 'foto' ? JSON.stringify(entrada.extra ?? []) : undefined)}
+          valor={nombre}
+          onValor={setNombre}
+          onBuscar={(consulta) => corregirNombre(consulta, uri, mas)}
         />
+        {sinConexion ? null : (
+          <Boton
+            texto={deFoto ? 'Tomar otra foto' : 'Tomarle foto'}
+            variante="secundario"
+            Icono={Camera}
+            onPress={() => abrirCamara({ reemplazar: true, modo: 'foto', tipo: 'aparatos', foto: uri, extra: mas })}
+          />
+        )}
       </View>
     </SafeAreaView>
   );
 }
 
-function BarraSuperior() {
-  const theme = useTheme();
-  const { desde } = useLocalSearchParams<Parametros>();
-  return (
-    <View style={styles.barraSuperior}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Cerrar"
-        onPress={() => (desde === 'vivo' ? router.back() : router.dismissAll())}
-        style={({ pressed }) => [styles.cerrar, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
-        <X size={IconSize.md} color={theme.texto} />
-      </Pressable>
-      <ThemedText type="cuerpoFuerte">Resultado</ThemedText>
-      <View style={styles.cerrar} />
-    </View>
-  );
-}
-
-function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResultado; entrada: Entrada; extra?: string; soloVer?: boolean }) {
+function VistaResultado({
+  r,
+  entrada,
+  extra,
+  soloVer = false,
+  deAntes = null,
+  sinSenal = false,
+  onActualizar,
+}: {
+  r: DatosResultado;
+  entrada: Entrada;
+  extra?: string;
+  soloVer?: boolean;
+  /** De cuándo son los precios, si no son de ahora. */
+  deAntes?: string | null;
+  sinSenal?: boolean;
+  onActualizar?: () => void;
+}) {
   const theme = useTheme();
   const { sonDeEjemplo } = useArticulos();
+  const { desde } = useLocalSearchParams<Parametros>();
 
-  // Lo que viste publicado se puede agregar aquí mismo y cuenta para la calculadora.
-  const [capturas, setCapturas] = useState<CapturaApi[]>(r.capturas);
-  const [producto, setProducto] = useState(r.producto);
-
-  // Precio de venta para la calculadora: tus ventas, lo que viste publicado o usados en Google.
-  const reventa = useMemo(() => precioDeReventa({ ...r, capturas }), [r, capturas]);
-  const [venta, setVenta] = useState(reventa ? String(reventa.precio) : '');
-  const [ganancia, setGanancia] = useState('800');
-  const [piden, setPiden] = useState('');
-  const [verificado, setVerificado] = useState(r.verificado);
+  // Lo que se anota aquí mismo se suma a lo que ya se sabía y cuenta para la calculadora.
+  const [anotados, setAnotados] = useState<CapturaApi[]>([]);
+  const [productoNuevo, setProductoNuevo] = useState<DatosResultado['producto']>(null);
+  const capturas = [...anotados, ...r.capturas];
+  const [confirmado, setConfirmado] = useState(false);
+  const verificado = confirmado ? 'confirmado' : r.verificado;
   const [eligiendo, setEligiendo] = useState(false);
-  const [estadoArticulo, setEstadoArticulo] = useState<EstadoArticulo>(SIN_ESTADO);
-  const maximo = (Number(venta) || 0) - (Number(ganancia) || 0);
-  const quedaria = Number(venta) > 0 && Number(piden) > 0 ? Number(venta) - Number(piden) : null;
-  const fuenteVenta = reventa && String(reventa.precio) === venta ? reventa.fuente : 'Escribe en cuánto lo venderías';
+  const [estado, setEstado] = useState<EstadoArticulo>(SIN_ESTADO);
+  const medio = useMedio(r.ebay, estado);
+  const falta = (f: FuentePrecio) => r.faltan.includes(f);
+
+  // En cuánto lo vendería: tus ventas, lo que viste publicado o usados en Google, hasta que escriba otra cosa.
+  const cuenta = useCuenta(
+    precioDeReventa({ ...r, capturas }),
+    falta('google') || falta('tuyo') ? 'Buscando tus ventas y usados en Google…' : 'Sin ventas tuyas ni usados en Google: escríbelo',
+  );
 
   const fotoOriginal = entrada.tipo === 'foto' ? entrada.uri : r.foto;
-
   // El mismo nombre solo se confirma; otro distinto recalcula los precios y se recuerda para la próxima.
   const elegirModelo = (nombre: string) => {
     setEligiendo(false);
     if (!sonDeEjemplo) recordarModelo(r, nombre);
-    if (nombre.toLowerCase() === r.nombre.toLowerCase()) return setVerificado('confirmado');
-    corregirNombre(nombre, r.foto, extra);
+    if (nombre.toLowerCase() !== r.nombre.toLowerCase()) return corregirNombre(nombre, r.foto, extra);
+    setConfirmado(true);
+    confirmarReciente(nombre);
   };
-  const leerLaEtiqueta = () => {
-    setEligiendo(false);
-    router.replace({ pathname: '/capturar', params: { foto: fotoOriginal ?? '', extra: extra ?? '' } });
-  };
+  const leerLaEtiqueta = r.foto
+    ? () => {
+        setEligiendo(false);
+        abrirCamara({ reemplazar: true, modo: 'foto', tipo: 'aparatos', foto: fotoOriginal ?? '', extra: extra ?? '' });
+      }
+    : undefined;
 
   const comprar = () =>
     router.push({
@@ -204,65 +243,48 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
         marca: r.marca ?? '',
         codigo: r.codigo ?? '',
         categoria: r.categoria ?? '',
-        maximo: String(Math.max(maximo, 0)),
-        precio: piden,
+        precio: cuenta.piden,
         foto: r.foto ?? '',
         extra: extra ?? '',
         verificado: verificado ?? '',
-        condicion: estadoArticulo.condicion ?? '',
-        cargador: estadoArticulo.cargador ? '1' : '',
-        caja: estadoArticulo.caja ? '1' : '',
+        condicion: estado.condicion ?? '',
+        cargador: estado.cargador ? '1' : '',
+        caja: estado.caja ? '1' : '',
       },
     });
 
+  const porElegir = r.sinPrecios && !verificado;
+  const detalles = [verificado && (r.foto || r.origen !== 'texto') ? NOMBRE_VERIFICADO[verificado] : null, r.marca, r.lanzamiento ? `Lanzado en ${r.lanzamiento}` : null];
+  const ml = r.mercadoLibre?.precios;
+
   return (
     <SafeAreaView edges={['top']} style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <BarraSuperior />
+      <Cerrar>{verificado && !soloVer ? <BotonRedondo etiqueta="No es este: cambiar el artículo" Icono={PencilLine} onPress={() => setEligiendo(true)} /> : null}</Cerrar>
 
       <ScrollView contentContainerStyle={styles.contenido} keyboardShouldPersistTaps="handled">
         {sonDeEjemplo ? <AvisoEjemplo /> : null}
 
-        {soloVer || !verificado ? null : (
-          <CampoBusqueda
-            etiqueta="Corregir el nombre o modelo"
-            placeholder="¿No es? Corrige el nombre"
-            onBuscar={elegirModelo}
-          />
-        )}
-
-        <Tarjeta style={styles.sugerencia}>
-          {r.foto ? (
-            <Image source={{ uri: r.foto }} style={styles.fotoChica} contentFit="cover" />
-          ) : (
-            <Miniatura categoria={null} tamano="chica" />
-          )}
+        <View style={styles.encabezado}>
+          {r.foto ? <Image source={{ uri: r.foto }} style={[styles.foto, { backgroundColor: theme.superficie }]} contentFit="cover" /> : null}
           <View style={{ flex: 1, gap: Spacing.xs }}>
-            {verificado ? r.foto || r.origen !== 'texto' ? <Verificado /> : <Destacado texto="BUSCADO" /> : <Destacado texto="APROXIMADO" />}
-            <ThemedText type="cuerpoFuerte">{r.nombre}</ThemedText>
-            {verificado && (r.foto || r.origen !== 'texto') ? (
+            {r.foto || r.origen !== 'texto' ? <Seguro verificado={Boolean(verificado)} /> : null}
+            <ThemedText type="subtitulo" accessibilityRole="header">
+              {r.nombre}
+            </ThemedText>
+            {detalles.some(Boolean) ? (
               <ThemedText type="chico" themeColor="textoSecundario">
-                {NOMBRE_VERIFICADO[verificado]}
-              </ThemedText>
-            ) : null}
-            {r.nombreLargo ? (
-              <ThemedText type="chico" themeColor="textoTenue" numberOfLines={3}>
-                {r.nombreLargo}
-              </ThemedText>
-            ) : null}
-            {r.marca || r.lanzamiento ? (
-              <ThemedText type="chico" themeColor="textoTenue">
-                {[r.marca, r.lanzamiento ? `Lanzado en ${r.lanzamiento}` : null].filter(Boolean).join(' · ')}
+                {detalles.filter(Boolean).join(' · ')}
               </ThemedText>
             ) : null}
           </View>
-        </Tarjeta>
+        </View>
 
-        {!verificado ? (
-          <Tarjeta style={{ gap: Spacing.md }}>
-            <ThemedText type="cuerpoFuerte">{r.sinModelo ? '¿Qué modelo es?' : r.familia ? '¿Cuál es exactamente?' : '¿Es este?'}</ThemedText>
-            <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
-          </Tarjeta>
-        ) : null}
+        {deAntes ? <DeCuando fecha={deAntes} actualizando={r.faltan.length > 0} sinSenal={sinSenal} onActualizar={onActualizar} /> : null}
+        {r.avisos.map((a) => (
+          <ThemedText key={a} type="chico" themeColor="textoSecundario">
+            {a}
+          </ThemedText>
+        ))}
 
         {r.otrosObjetos.length && !soloVer ? (
           <View style={{ gap: Spacing.sm }}>
@@ -275,575 +297,216 @@ function VistaResultado({ r, entrada, extra, soloVer = false }: { r: DatosResult
                   key={o.objeto}
                   texto={o.nombre}
                   activa={false}
-                  onPress={() =>
-                    router.setParams({ foto: fotoOriginal ?? undefined, extra, objeto: String(o.objeto), consulta: undefined, codigo: undefined, pendiente: undefined })
-                  }
+                  onPress={() => router.setParams({ ...NADA, foto: fotoOriginal ?? undefined, extra, objeto: String(o.objeto) })}
                 />
               ))}
             </View>
           </View>
         ) : null}
 
-        {/* El código o la etiqueta ya dicen cuál es: sugerir otros solo confunde. */}
-        {r.alternativas.length && verificado === 'confirmado' && !soloVer && !(r.foto && r.origen === 'texto') ? (
-          <View style={{ gap: Spacing.sm }}>
+        {porElegir ? (
+          <Tarjeta style={{ gap: Spacing.md }}>
+            <ThemedText type="cuerpoFuerte">{r.sinModelo ? '¿Qué modelo es?' : '¿Cuál es exactamente?'}</ThemedText>
+            <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={leerLaEtiqueta} />
             <ThemedText type="chico" themeColor="textoSecundario">
-              ¿No es? Prueba con:
-            </ThemedText>
-            <View style={styles.pildoras}>
-              {r.alternativas.map((a) => (
-                <Pildora
-                  key={a}
-                  texto={a.length > 40 ? `${a.slice(0, 40)}…` : a}
-                  activa={false}
-                  onPress={() => elegirModelo(a)}
-                />
-              ))}
-            </View>
-          </View>
-        ) : null}
-
-        {r.avisos.map((a) => (
-          <ThemedText key={a} type="chico" themeColor="textoSecundario">
-            {a}
-          </ThemedText>
-        ))}
-
-        {!verificado ? (
-          <ThemedText type="chico" themeColor="textoSecundario">
-            {r.sinPrecios
-              ? 'Buscamos precios en cuanto elijas el modelo. Sin él saldrían los de otros aparatos.'
-              : `Precios provisionales de «${r.nombre}». Se vuelven a buscar si eliges otro modelo.`}
-          </ThemedText>
-        ) : null}
-        {r.sinPrecios ? null : <PrecioMedio ebay={r.ebay} estado={estadoArticulo} onEstado={setEstadoArticulo} />}
-
-        {r.sinPrecios ? null : (
-          <View style={styles.dosColumnas}>
-            <Rango titulo="Nuevo" rango={r.nuevos?.rango ?? null} fuente="Google Shopping" />
-            <Rango titulo="Usado" rango={r.usados?.rango ?? null} fuente="Google Shopping" />
-          </View>
-        )}
-
-        {r.tusVentas ? (
-          <Tarjeta style={{ gap: 2 }}>
-            <View style={styles.tituloSeccion}>
-              <History size={IconSize.sm} color={theme.textoSecundario} />
-              <ThemedText type="cuerpoFuerte">Tus ventas de este artículo</ThemedText>
-            </View>
-            <ThemedText type="subtitulo" style={{ color: theme.dinero }}>
-              {pesos(r.tusVentas.rango.mediana)}
-            </ThemedText>
-            <ThemedText type="chico" themeColor="textoTenue">
-              {r.tusVentas.rango.n} {r.tusVentas.rango.n === 1 ? 'registro' : 'registros'} · {pesos(r.tusVentas.rango.min)} –{' '}
-              {pesos(r.tusVentas.rango.max)}
-              {r.tusVentas.diasMediana != null ? ` · se vende en ~${r.tusVentas.diasMediana} días` : ''}
+              Buscamos precios en cuanto lo elijas. Sin el modelo saldrían los de otros aparatos.
             </ThemedText>
           </Tarjeta>
         ) : null}
 
-        {r.mercadoLibre ? (
-          <Pressable
-            accessibilityRole="link"
-            accessibilityLabel="Ver en Mercado Libre"
-            onPress={() => r.mercadoLibre && Linking.openURL(r.mercadoLibre.link)}>
-            <Tarjeta style={{ gap: 2 }}>
-              <View style={styles.tituloSeccion}>
-                <ThemedText type="cuerpoFuerte" style={{ flex: 1 }}>
-                  Mercado Libre (catálogo)
-                </ThemedText>
-                <ExternalLink size={14} color={theme.textoTenue} />
-              </View>
-              <ThemedText type="subtitulo">
-                {pesos(r.mercadoLibre.precios[0].precio)} – {pesos(r.mercadoLibre.precios[r.mercadoLibre.precios.length - 1].precio)}
-              </ThemedText>
-              <ThemedText type="chico" themeColor="textoTenue">
-                {r.mercadoLibre.total} {r.mercadoLibre.total === 1 ? 'publicación' : 'publicaciones'} del catálogo
-              </ThemedText>
+        {r.sinPrecios ? null : (
+          <>
+            <Calculadora {...cuenta} />
+
+            <Tarjeta style={styles.fuentes}>
+              {r.tusVentas ? (
+                <Plegable
+                  primero
+                  titulo="Tus ventas"
+                  detalle={[
+                    `${r.tusVentas.rango.n} ${r.tusVentas.rango.n === 1 ? 'venta' : 'ventas'}`,
+                    r.tusVentas.rango.n > 1 ? `de ${pesos(r.tusVentas.rango.min)} a ${pesos(r.tusVentas.rango.max)}` : null,
+                    r.tusVentas.diasMediana != null ? `se vende en ~${r.tusVentas.diasMediana} días` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                  valor={pesos(r.tusVentas.rango.mediana)}
+                  color="dinero"
+                  cargando={falta('tuyo')}
+                />
+              ) : null}
+              <Plegable
+                primero={!r.tusVentas}
+                titulo="Usados en eBay"
+                detalle={falta('ebay') && !r.ebay ? 'Precio medio' : medio.deCuantos}
+                valor={medio.precio != null ? pesos(medio.precio) : falta('ebay') ? null : 'Sin datos'}
+                color={medio.precio != null ? 'dinero' : 'textoTenue'}
+                cargando={falta('ebay')}>
+                {r.ebay ? <DetalleMedio ebay={r.ebay} estado={estado} onEstado={setEstado} /> : null}
+              </Plegable>
+              <DeMarketplace datos={r.marketplace} />
+              <DeGoogle titulo="Usados en Google" datos={r.usados} falta={falta('google')} cambio={cambioDe(r.historial, 'usado')} />
+              <DeGoogle titulo="Nuevos en Google" datos={r.nuevos} falta={falta('google')} cambio={cambioDe(r.historial, 'nuevo')} />
+              {ml?.length ? (
+                <Plegable titulo="Nuevos en Mercado Libre" detalle={`${r.mercadoLibre!.total} ${r.mercadoLibre!.total === 1 ? 'publicación' : 'publicaciones'} del catálogo`} valor={pesos(ml[0].precio)} color="dinero">
+                  <ThemedText type="chico" themeColor="textoSecundario">
+                    De {pesos(ml[0].precio)} a {pesos(ml[ml.length - 1].precio)}.
+                  </ThemedText>
+                  <Boton texto="Ver anuncio" variante="secundario" onPress={() => void Linking.openURL(r.mercadoLibre!.link)} />
+                </Plegable>
+              ) : null}
+              {/* Un precio visto se liga a tu catálogo, así que primero hay que saber el modelo exacto. */}
+              {verificado && !soloVer ? (
+                <PreciosVistos
+                  nombre={r.nombre}
+                  marca={r.marca}
+                  capturas={capturas}
+                  producto={productoNuevo ?? r.producto}
+                  cargando={falta('tuyo')}
+                  primero={false}
+                  deEjemplo={sonDeEjemplo}
+                  onGuardada={(c, producto) => {
+                    setAnotados((lista) => [c, ...lista]);
+                    setProductoNuevo(producto);
+                  }}
+                />
+              ) : null}
+              {r.lens.length ? (
+                <Plegable titulo="Vistos por Google Lens" detalle={`${r.lens.length} ${r.lens.length === 1 ? 'anuncio' : 'anuncios'}, no cuentan para el precio`}>
+                  <ListaOfertas ofertas={r.lens.map(deGoogle)} />
+                </Plegable>
+              ) : null}
             </Tarjeta>
-          </Pressable>
-        ) : null}
 
-        {FUNCIONES.insight ? (
-          <TarjetaInsight
-            nombre={r.nombre}
-            nuevo={r.nuevos?.rango?.mediana}
-            usado={r.usados?.rango?.mediana}
-            tus_ventas={r.tusVentas?.rango.mediana}
-          />
-        ) : null}
-        {FUNCIONES.autenticidad && r.foto ? <TarjetaAutenticidad foto={r.foto} /> : null}
-
-        <Tarjeta style={styles.calculadora}>
-          <View style={styles.tituloSeccion}>
-            <Calculator size={IconSize.sm} color={theme.textoSecundario} />
-            <ThemedText type="cuerpoFuerte">¿Cuánto pagar como máximo?</ThemedText>
-          </View>
-          <Campo etiqueta="Lo venderías en" valor={venta} onCambio={setVenta} ayuda={fuenteVenta} />
-          <Campo etiqueta="Ganancia que buscas" valor={ganancia} onCambio={setGanancia} />
-          <View style={[styles.maximo, { backgroundColor: theme.superficieAlta }]}>
-            <ThemedText themeColor="textoSecundario">Paga como máximo</ThemedText>
-            <ThemedText type="titulo" style={{ color: maximo > 0 ? theme.dinero : theme.peligro }}>
-              {Number(venta) > 0 ? (maximo > 0 ? pesos(maximo) : 'No alcanza') : '—'}
-            </ThemedText>
-          </View>
-          <Campo etiqueta="¿Cuánto piden?" valor={piden} onCambio={setPiden} ayuda={quedaria == null ? undefined : quedaria >= 0 ? `Te quedarían ${pesos(quedaria)}` : `Perderías ${pesos(-quedaria)}`} />
-        </Tarjeta>
-
-        {/* Un precio visto se liga a tu catálogo, así que primero hay que saber el modelo exacto. */}
-        {verificado && !soloVer ? <SeccionCapturas
-          nombre={r.nombre}
-          marca={r.marca}
-          capturas={capturas}
-          producto={producto}
-          deEjemplo={sonDeEjemplo}
-          onGuardada={(c, p) => {
-            setCapturas((lista) => [c, ...lista]);
-            setProducto(p);
-            // Si la calculadora no tenía precio de tus ventas, se actualiza con la nueva mediana.
-            if (!r.tusVentas) {
-              const nueva = precioDeReventa({ ...r, capturas: [c, ...capturas] });
-              if (nueva) setVenta(String(nueva.precio));
-            }
-          }}
-        /> : null}
-
-        {r.historial.length > 1 ? <SeccionHistorial historial={r.historial} /> : null}
-
-        {r.nuevos ? <ListaOfertas titulo="Nuevos" ofertas={r.nuevos.ofertas} /> : null}
-        {r.usados ? <ListaOfertas titulo="Usados y reacondicionados" ofertas={r.usados.ofertas} /> : null}
-        {r.lens.length ? (
-          <ListaOfertas titulo="Vistos por Google Lens" ofertas={r.lens.map((o) => ({ ...o, usado: false, condicion: '', miniatura: null }))} />
-        ) : null}
+            {FUNCIONES.insight ? (
+              <TarjetaInsight nombre={r.nombre} nuevo={r.nuevos?.rango?.mediana} usado={r.usados?.rango?.mediana} tus_ventas={r.tusVentas?.rango.mediana} />
+            ) : null}
+            {FUNCIONES.autenticidad && r.foto ? <TarjetaAutenticidad foto={r.foto} /> : null}
+          </>
+        )}
       </ScrollView>
 
-      <SafeAreaView edges={['bottom']} style={[styles.acciones, { borderTopColor: theme.borde, backgroundColor: theme.fondo }]}>
-        <View style={{ flex: 1 }}>
-          <Boton
-            texto={soloVer ? 'Volver al lote' : entrada.tipo === 'texto' && !r.foto ? 'Buscar otro' : 'Otra foto'}
-            variante="secundario"
-            onPress={() => router.back()}
-          />
-        </View>
-        {soloVer ? null : (
-          <View style={{ flex: 1 }}>
-            <Boton texto={verificado ? 'Lo compré' : 'Confirmar'} onPress={verificado ? comprar : () => setEligiendo(true)} />
-          </View>
-        )}
-      </SafeAreaView>
+      {soloVer || porElegir ? null : verificado ? (
+        <BarraDeAcciones>
+          <Boton texto="Escanear otro" variante="secundario" Icono={ScanLine} onPress={() => (desde === 'vivo' ? router.back() : abrirCamara({ reemplazar: true }))} />
+          <Boton texto="Lo compré" onPress={comprar} />
+        </BarraDeAcciones>
+      ) : (
+        <BarraDeAcciones pregunta="Lo reconocimos solo por cómo se ve. ¿Es este?">
+          <Boton texto="No es este" variante="secundario" onPress={() => setEligiendo(true)} />
+          <Boton texto="Sí, es este" onPress={() => elegirModelo(r.nombre)} />
+        </BarraDeAcciones>
+      )}
 
-      <Hoja visible={eligiendo} titulo="Confirma el modelo" onCerrar={() => setEligiendo(false)}>
-        <ElegirModelo r={r} onElegir={elegirModelo} onEtiqueta={r.foto ? leerLaEtiqueta : undefined} />
+      <Hoja visible={eligiendo} titulo="¿Cuál es?" onCerrar={() => setEligiendo(false)}>
+        <ElegirModelo
+          otro
+          // El código o la etiqueta ya dicen cuál es: sugerir otros solo confunde.
+          r={verificado && verificado !== 'confirmado' ? { ...r, opciones: [], ebay: null } : { ...r, opciones: conAlternativas(r) }}
+          onElegir={elegirModelo}
+          onEtiqueta={leerLaEtiqueta}
+        />
       </Hoja>
     </SafeAreaView>
   );
 }
 
-/** El verde no es el único indicador: siempre lleva la palabra. */
-function Verificado() {
-  const theme = useTheme();
-  return (
-    <View style={[styles.verificado, { backgroundColor: theme.dinero }]}>
-      <BadgeCheck size={14} color={theme.sobreDinero} />
-      <ThemedText type="etiqueta" style={{ color: theme.sobreDinero }}>
-        VERIFICADO
-      </ThemedText>
-    </View>
-  );
-}
-
-const FUENTES: { valor: CapturaApi['fuente']; texto: string }[] = [
-  { valor: 'marketplace', texto: 'Marketplace' },
-  { valor: 'ml_usado', texto: 'Mercado Libre' },
-  { valor: 'otro', texto: 'Otro' },
+const conAlternativas = (r: DatosResultado): DatosResultado['opciones'] => [
+  ...r.opciones,
+  ...r.alternativas.filter((a) => !r.opciones.some((o) => o.nombre === a) && !r.ebay?.versiones?.some((v) => v.nombre === a)).map((nombre) => ({ nombre, nota: 'En el catálogo de Mercado Libre' })),
 ];
-const CONDICIONES: Condicion[] = ['sellado', 'como_nuevo', 'usado_bueno', 'con_detalles'];
-const nombreFuente = (f: CapturaApi['fuente']) => FUENTES.find((x) => x.valor === f)?.texto ?? 'Otro';
 
-/** Precios de usado que viste publicados (Marketplace, etc.): se anotan a mano, nunca automático. */
-function SeccionCapturas({
-  nombre,
-  marca,
-  capturas,
-  producto,
-  deEjemplo,
-  onGuardada,
-}: {
-  nombre: string;
-  marca: string | null;
-  capturas: CapturaApi[];
-  producto: { id: number; nombre: string } | null;
-  deEjemplo: boolean;
-  onGuardada: (c: CapturaApi, producto: { id: number; nombre: string } | null) => void;
-}) {
+/** De cuándo son los precios que se ven, y cómo tener los de hoy. */
+function DeCuando({ fecha, actualizando, sinSenal, onActualizar }: { fecha: string; actualizando: boolean; sinSenal: boolean; onActualizar?: () => void }) {
   const theme = useTheme();
-  const [abierta, setAbierta] = useState(false);
-  const [precio, setPrecio] = useState('');
-  const [fuente, setFuente] = useState<CapturaApi['fuente']>('marketplace');
-  const [condicion, setCondicion] = useState<Condicion | null>(null);
-  const [guardando, setGuardando] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const precios = capturas.map((c) => c.precio).sort((a, b) => a - b);
-
-  const guardar = async () => {
-    if (!(Number(precio) > 0)) return setError('Escribe el precio que viste.');
-    setGuardando(true);
-    setError(null);
-    const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Mexico_City' }).format(new Date());
-    if (deEjemplo) {
-      onGuardada({ id: Date.now(), precio: Number(precio), fecha: hoy, fuente, condicion, url: null }, producto);
-    } else {
-      // El precio se liga a tu catálogo: si el artículo aún no está, se agrega con este nombre.
-      let p = producto;
-      if (!p) {
-        const creado = await api.crearProducto({ nombre, marca });
-        if (!creado.ok) {
-          setGuardando(false);
-          return setError(creado.error);
-        }
-        p = { id: creado.datos.producto.id, nombre: creado.datos.producto.nombre };
-      }
-      const r = await api.crearCaptura({ producto_id: p.id, precio: Number(precio), fuente, condicion });
-      if (!r.ok) {
-        setGuardando(false);
-        return setError(r.error);
-      }
-      onGuardada(r.datos.captura, p);
-    }
-    setGuardando(false);
-    setPrecio('');
-    setAbierta(false);
-  };
-
+  const texto = `${sinSenal ? 'Sin señal. ' : ''}Precios de ${haceCuanto(fecha)}${actualizando ? '. Actualizando…' : '.'}`;
   return (
-    <Tarjeta style={{ gap: Spacing.sm }}>
-      <View style={styles.tituloSeccion}>
-        <Store size={IconSize.sm} color={theme.textoSecundario} />
-        <ThemedText type="cuerpoFuerte" style={{ flex: 1 }}>
-          Precios que viste publicados
-        </ThemedText>
-      </View>
-      {precios.length ? (
+    <Pressable
+      accessibilityRole={onActualizar ? 'button' : 'text'}
+      accessibilityLabel={onActualizar ? `${texto} Toca para actualizarlos` : texto}
+      disabled={!onActualizar}
+      onPress={onActualizar}
+      style={({ pressed }) => [styles.deCuando, onActualizar && { minHeight: TocableMinimo }, { opacity: pressed ? 0.6 : 1 }]}>
+      {sinSenal ? <WifiOff size={IconSize.sm} color={theme.textoSecundario} /> : null}
+      <ThemedText type="chico" themeColor="textoSecundario" aria-live="polite" style={{ flex: 1 }}>
+        {texto}
+      </ThemedText>
+      {onActualizar ? (
         <>
-          <ThemedText type="subtitulo">{pesos(precios[Math.floor(precios.length / 2)])}</ThemedText>
-          <ThemedText type="chico" themeColor="textoTenue">
-            {precios.length} {precios.length === 1 ? 'precio' : 'precios'}
-            {precios.length > 1 ? ` · ${pesos(precios[0])} – ${pesos(precios[precios.length - 1])}` : ''} · anotados por ti
+          <ThemedText type="chico" themeColor="enlace">
+            Actualizar
           </ThemedText>
-          {capturas.slice(0, 4).map((c) => (
-            <View key={c.id} style={styles.filaCaptura}>
-              <ThemedText type="chico" themeColor="textoSecundario" style={{ flex: 1 }}>
-                {[nombreFuente(c.fuente), c.condicion ? NOMBRE_CONDICION[c.condicion as Condicion] : null, fechaCorta(c.fecha)]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </ThemedText>
-              <ThemedText type="cuerpoFuerte">{pesos(c.precio)}</ThemedText>
-            </View>
-          ))}
+          <RefreshCw size={14} color={theme.enlace} />
         </>
-      ) : (
-        <ThemedText type="chico" themeColor="textoSecundario">
-          ¿Lo viste en Marketplace? Anota el precio: es la mejor referencia de lo que piden en tu ciudad.
-        </ThemedText>
-      )}
-      <Boton texto="Anotar un precio que viste" variante="secundario" onPress={() => setAbierta(true)} />
-
-      <Hoja visible={abierta} titulo="Precio que viste" onCerrar={() => setAbierta(false)}>
-        <CampoPesos etiqueta="¿En cuánto lo tienen publicado?" valor={precio} onCambio={setPrecio} autoFocus />
-        <View style={{ gap: Spacing.xs }}>
-          <ThemedText type="chico" themeColor="textoSecundario">
-            Dónde lo viste
-          </ThemedText>
-          <View style={styles.pildoras}>
-            {FUENTES.map((f) => (
-              <Pildora key={f.valor} texto={f.texto} activa={fuente === f.valor} onPress={() => setFuente(f.valor)} />
-            ))}
-          </View>
-        </View>
-        <View style={{ gap: Spacing.xs }}>
-          <ThemedText type="chico" themeColor="textoSecundario">
-            Condición (opcional)
-          </ThemedText>
-          <View style={styles.pildoras}>
-            {CONDICIONES.map((c) => (
-              <Pildora key={c} texto={NOMBRE_CONDICION[c]} activa={condicion === c} onPress={() => setCondicion(condicion === c ? null : c)} />
-            ))}
-          </View>
-        </View>
-        {error ? (
-          <ThemedText type="chico" accessibilityRole="alert" style={{ color: theme.peligro }}>
-            {error}
-          </ThemedText>
-        ) : null}
-        <Boton texto={guardando ? 'Guardando…' : 'Guardar'} onPress={guardar} />
-      </Hoja>
-    </Tarjeta>
-  );
-}
-
-/** Cómo ha cambiado el precio en búsquedas anteriores (Google Shopping, una por día). */
-function SeccionHistorial({ historial }: { historial: api.PrecioVisto[] }) {
-  const theme = useTheme();
-  const [actual, ...antes] = historial;
-  const anterior = antes.find((h) => (actual.usado && h.usado) || (actual.nuevo && h.nuevo)) ?? antes[0];
-  const cambio = (hoy: number | null, antes: number | null) => (hoy && antes ? hoy - antes : null);
-  const usado = cambio(actual.usado, anterior.usado);
-  const nuevo = cambio(actual.nuevo, anterior.nuevo);
-  const principal = usado ?? nuevo;
-  const Icono = (principal ?? 0) < 0 ? TrendingDown : TrendingUp;
-  const texto = (titulo: string, d: number | null) =>
-    d == null ? null : `${titulo} ${d === 0 ? 'igual' : `${d > 0 ? 'subió' : 'bajó'} ${pesos(Math.abs(d))}`}`;
-
-  return (
-    <Tarjeta style={{ gap: Spacing.xs }}>
-      <View style={styles.tituloSeccion}>
-        <Icono size={IconSize.sm} color={theme.textoSecundario} />
-        <ThemedText type="cuerpoFuerte">Cómo ha cambiado el precio</ThemedText>
-      </View>
-      <ThemedText>
-        {[texto('Usado', usado), texto('Nuevo', nuevo)].filter(Boolean).join(' · ') || 'Sin datos para comparar'}
-      </ThemedText>
-      <ThemedText type="chico" themeColor="textoTenue">
-        Desde el {fechaCorta(anterior.fecha)}. Mediana de Google Shopping en tus búsquedas ({historial.length}{' '}
-        {historial.length === 1 ? 'día' : 'días'}).
-      </ThemedText>
-    </Tarjeta>
-  );
-}
-
-function Rango({ titulo, rango, fuente }: { titulo: string; rango: { min: number; mediana: number; max: number } | null; fuente: string }) {
-  const theme = useTheme();
-  return (
-    <Tarjeta style={{ flex: 1, gap: 2 }}>
-      <ThemedText type="chico" themeColor="textoSecundario">
-        {titulo}, precio típico
-      </ThemedText>
-      {rango ? (
-        <>
-          <ThemedText type="subtitulo" style={{ color: theme.dinero }}>
-            {pesos(Math.round(rango.mediana))}
-          </ThemedText>
-          <ThemedText type="chico" themeColor="textoTenue">
-            {pesos(rango.min)} – {pesos(rango.max)}
-          </ThemedText>
-        </>
-      ) : (
-        <ThemedText type="cuerpoFuerte" themeColor="textoTenue">
-          Sin datos
-        </ThemedText>
-      )}
-      <ThemedText type="etiqueta" themeColor="textoTenue">
-        {fuente}
-      </ThemedText>
-    </Tarjeta>
-  );
-}
-
-function Campo({ etiqueta, valor, onCambio, ayuda }: { etiqueta: string; valor: string; onCambio: (v: string) => void; ayuda?: string }) {
-  const theme = useTheme();
-  return (
-    <View style={{ gap: Spacing.xs }}>
-      <ThemedText type="chico" themeColor="textoSecundario">
-        {etiqueta}
-      </ThemedText>
-      <View style={[styles.campo, { borderColor: theme.borde, backgroundColor: theme.fondo }]}>
-        <ThemedText themeColor="textoTenue">$</ThemedText>
-        <TextInput
-          accessibilityLabel={etiqueta}
-          value={valor}
-          onChangeText={(t) => onCambio(t.replace(/\D/g, ''))}
-          keyboardType="number-pad"
-          inputMode="numeric"
-          style={[styles.entrada, { color: theme.texto }]}
-        />
-      </View>
-      {ayuda ? (
-        <ThemedText type="etiqueta" themeColor="textoTenue">
-          {ayuda}
-        </ThemedText>
       ) : null}
-    </View>
+    </Pressable>
   );
 }
 
-const textoVerTodas = (total: number, cuentan: number) =>
-  total === cuentan ? `Ver los ${total}` : `Ver los ${total}, con ${total - cuentan} que no ${total - cuentan === 1 ? 'cuenta' : 'cuentan'}`;
-
-function ListaOfertas({ titulo, ofertas }: { titulo: string; ofertas: OfertaApi[] }) {
-  const theme = useTheme();
-  const [todas, setTodas] = useState(false);
-  if (!ofertas.length) return null;
-  // Las de otro modelo, repuestos y lotes no cuentan para el precio: quedan detrás del botón.
-  const cuentan = ofertas.filter((o) => !o.aviso);
-  const cerradas = cuentan.slice(0, VISIBLES);
-  const visibles = todas ? ofertas : cerradas;
-
+function DeGoogle({ titulo, datos, falta, cambio }: { titulo: string; datos: DatosResultado['nuevos']; falta: boolean; cambio: string | null }) {
+  const rango = datos?.rango;
+  const detalle = rango ? [`De ${pesos(rango.min)} a ${pesos(rango.max)}`, cambio].filter(Boolean).join(' · ') : falta ? 'Google Shopping' : datos ? 'No hay de este modelo' : 'No se pudo consultar';
   return (
-    <View style={{ gap: Spacing.sm }}>
-      <ThemedText type="cuerpoFuerte">
-        {titulo} ({cuentan.length})
-      </ThemedText>
-      {cuentan.length ? null : (
-        <ThemedText type="chico" themeColor="textoSecundario">
-          Ninguno dice ser este modelo.
-        </ThemedText>
-      )}
-      {visibles.map((o, i) => (
-        <Pressable
-          key={`${o.link}-${i}`}
-          accessibilityRole="link"
-          accessibilityLabel={`Ver anuncio: ${o.titulo}, ${o.tienda}, ${pesos(o.precio)}${o.aviso ? `, no cuenta: ${o.aviso}` : ''}`}
-          onPress={() => Linking.openURL(o.link)}
-          style={({ pressed }) => [styles.oferta, { backgroundColor: theme.superficie, opacity: pressed ? 0.7 : o.aviso ? 0.55 : 1 }]}>
-          {o.miniatura ? (
-            <Image source={{ uri: o.miniatura }} style={[styles.miniaturaOferta, { backgroundColor: theme.superficieAlta }]} contentFit="cover" />
-          ) : null}
-          <View style={{ flex: 1, gap: 2 }}>
-            <ThemedText numberOfLines={1}>{o.titulo}</ThemedText>
-            <ThemedText type="chico" themeColor="textoTenue" numberOfLines={1}>
-              {o.tienda}
-              {o.aviso ? ` · ${o.aviso}` : ''}
-            </ThemedText>
-            <VerAnuncio />
-          </View>
-          <ThemedText type="precio">{pesos(o.precio)}</ThemedText>
-        </Pressable>
-      ))}
-      {ofertas.length > cerradas.length ? (
-        <Boton texto={todas ? 'Ver menos' : textoVerTodas(ofertas.length, cuentan.length)} variante="secundario" onPress={() => setTodas((v) => !v)} />
-      ) : null}
-    </View>
+    <Plegable titulo={titulo} detalle={detalle} valor={rango ? pesos(Math.round(rango.mediana)) : falta ? null : 'Sin datos'} color={rango ? 'dinero' : 'textoTenue'} cargando={falta}>
+      {datos?.ofertas.length ? <ListaOfertas ofertas={datos.ofertas.map(deGoogle)} /> : null}
+    </Plegable>
   );
+}
+
+/** "bajó $150 desde el 18 sep", contra la búsqueda anterior de Google que sí tenía precio. */
+function cambioDe(historial: PrecioVisto[], cual: 'nuevo' | 'usado'): string | null {
+  const [hoy, ...antes] = historial;
+  const otro = antes.find((h) => h[cual]);
+  const d = hoy?.[cual] && otro ? hoy[cual] - otro[cual]! : 0;
+  return d ? `${d > 0 ? 'subió' : 'bajó'} ${pesos(Math.abs(d))} desde el ${fechaCorta(otro!.fecha)}` : null;
 }
 
 const styles = StyleSheet.create({
   contenedor: {
     flex: 1,
   },
-  centrado: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: Spacing.xl,
-    paddingHorizontal: Spacing.xxl,
-  },
-  procesandoFoto: {
-    width: 180,
-    height: 180,
-    borderRadius: Radius.lg,
-  },
-  pasos: {
-    flexDirection: 'row',
-    gap: Spacing.sm,
-    width: '100%',
-    maxWidth: 320,
-  },
-  segmento: {
-    flex: 1,
-    height: 6,
-    borderRadius: Radius.pildora,
-  },
-  falla: {
-    padding: Spacing.lg,
-  },
-  barraSuperior: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: Spacing.lg,
-    paddingVertical: Spacing.sm,
-  },
-  cerrar: {
-    width: TocableMinimo,
-    height: TocableMinimo,
-    borderRadius: Radius.pildora,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
   contenido: {
     paddingHorizontal: Spacing.lg,
     paddingBottom: Spacing.xxl,
     gap: Spacing.lg,
   },
-  sugerencia: {
+  encabezado: {
     flexDirection: 'row',
-    gap: Spacing.md,
     alignItems: 'center',
+    gap: Spacing.lg,
   },
-  fotoChica: {
-    width: 56,
-    height: 56,
-    borderRadius: Radius.md,
+  foto: {
+    width: 88,
+    height: 88,
+    borderRadius: Radius.lg,
+  },
+  pasos: {
+    flexDirection: 'row',
+    gap: Spacing.xs,
+  },
+  paso: {
+    flex: 1,
+    height: 6,
+    borderRadius: Radius.pildora,
+  },
+  hueco: {
+    borderRadius: Radius.lg,
+  },
+  falla: {
+    padding: Spacing.lg,
+    gap: Spacing.lg,
   },
   pildoras: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: Spacing.sm,
   },
-  dosColumnas: {
-    flexDirection: 'row',
-    gap: Spacing.lg,
+  fuentes: {
+    paddingVertical: Spacing.xs,
   },
-  calculadora: {
-    gap: Spacing.md,
-  },
-  tituloSeccion: {
+  deCuando: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.sm,
-  },
-  campo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.xs,
-    minHeight: TocableMinimo,
-    borderWidth: 1,
-    borderRadius: Radius.md,
-    paddingHorizontal: Spacing.md,
-  },
-  entrada: {
-    flex: 1,
-    fontFamily: Fonts.seminegrita,
-    fontSize: 16,
-    minHeight: TocableMinimo,
-  },
-  verificado: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: Spacing.xs,
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 2,
-    borderRadius: Radius.sm,
-  },
-  maximo: {
-    borderRadius: Radius.md,
-    padding: Spacing.md,
-    gap: 2,
-  },
-  oferta: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-    borderRadius: Radius.md,
-    padding: Spacing.md,
-    minHeight: TocableMinimo + 16,
-  },
-  miniaturaOferta: {
-    width: 48,
-    height: 48,
-    borderRadius: Radius.sm,
-  },
-  filaCaptura: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: Spacing.md,
-  },
-  acciones: {
-    flexDirection: 'row',
-    gap: Spacing.md,
-    paddingHorizontal: Spacing.lg,
-    paddingTop: Spacing.md,
-    paddingBottom: Spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
   },
 });

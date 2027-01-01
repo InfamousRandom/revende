@@ -5,8 +5,7 @@ nueva inspirada en SellRaze (ver `docs/analisis-sellraze.md`). Sigue siendo pers
 en español de México y con precios en MXN. Marca cada tarea con [x] al terminarla. Las tareas
 marcadas **(Pablo)** las hace el usuario; Claude Code no las puede hacer.
 
-La app web actual (Next.js, `docs/PLAN.md`) sigue en producción hasta que la versión web de 2.0 la
-reemplace (Fase V9).
+La app web anterior (Next.js, `docs/PLAN.md`) se retiró del código el 2027-01-01; está en el historial de Git (hasta `a33bc1a`).
 
 ## Decisiones tomadas (2026-10-19)
 
@@ -188,9 +187,7 @@ orden que eligió Pablo:
 
 ## Fase V9: versión web
 
-- [ ] Esperar a que la app nativa esté estable (acordado con Pablo).
-- [ ] Exportar Expo web a `out/` desde el `npm run build` de la raíz para reemplazar la web de Next.js,
-      y retirar la verificación por mismo origen.
+Ya no se hace: la web vieja se retiró sin reemplazo (ver "Retirar la web vieja" en Revende 3). Expo web queda solo para probar en la computadora.
 
 ## Pendiente externo
 
@@ -474,6 +471,19 @@ las actualizaciones nuevas ya no llegan al APK 5.
   pierden. Un aparato cambiado por otro muy parecido puede no notarse. Identificar tarda lo que tarda la IA (lo instantáneo, para lo que
   Pablo ya vendió, es la Fase 5).
 
+#### Cartas Pokémon y tarjetas deportivas en vivo (2026-12-31)
+
+- [x] **Selector "Aparatos, Pokémon, Deportivas"** en la cámara. Cada tipo conserva su lista; al cambiar, lo que se ve se mira otra vez.
+- [x] **Servidor**: `?varias=1` en `/api/cartas/foto` y `/api/deportivas` lee hasta 12 tarjetas por foto, cada una con su recuadro, en una consulta.
+- [x] **Pokémon**: el precio sale de la guía del celular solo si coinciden nombre, número y total. Si hay varias impresiones pregunta cuál; si no
+      hay ninguna pide acercarse. Lo que la IA no alcanza a leer lo intenta el lector del celular con el recorte. Sin señal lee una carta a la vez.
+- [x] **Deportivas**: hay precio al ver el reverso, o el frente de una funda con su etiqueta. El frente suelto solo da jugador y color, y pide
+      voltearla; los dos lados se juntan. Si solo se vio por atrás, dice que el precio es "si es la normal".
+- [x] Al tocarla: confirmar, elegir versión, corregir y registrar la compra. Un precio dudoso se marca y no se suma al total.
+- [x] Medido con 27 fotos simuladas: Pokémon, número correcto en 49 a 51 de 54 cartas y ninguna tomada por otra; reversos, 23 de 26. De 1.5 a 3 s.
+- [x] No cambia nada nativo, pero sale junto con lo demás en el APK 8.
+- [ ] **(Pablo)** Probar con cartas y tarjetas reales, sobre todo con brillo y fundas.
+
 ### Fase 4: inventario, Mis ventas, regla de precio, actualización nocturna y respaldo (2026-12-30)
 
 Hecha y probada en la computadora el 2026-12-30; en producción desde el 2026-12-31. **Falta probarla en un celular.** No necesita APK
@@ -519,3 +529,53 @@ después la app.
 - [ ] **(Pablo)** Traer una lista real de Muse (la pantalla de importar trae el texto para pedírsela).
 - Límites: los artículos guardados antes con un nombre equivocado no se corrigen solos ("Corregir datos"). Máximo 2,000 renglones por lista. Muse
   todavía no cambia nada: eso llega en las Fases 6 y 7.
+
+### Fases 5 a 8 y diseño (2027-01-01)
+
+Pedido de Pablo: terminar todo lo que falta y probarlo al final; que la app no se sienta saturada, sea práctica, atractiva y rápida, sin cosas
+repetidas. Hecho y probado en la computadora. **Sin publicar.** Necesita APK nuevo (el 8), por las notificaciones y el menú de compartir.
+
+#### Diseño y rapidez
+
+- [x] **Dos pestañas** (Inventario y Ventas) y un solo botón "Escanear". Un solo buscador para lo tuyo, lo ya buscado, Pokémon y deportivas
+      (`app/buscar.tsx`). "Estadísticas" ahora es el reporte de cada mes, que se abre desde el mes en Ventas.
+- [x] **Resultado en una pantalla**: la cuenta arriba y una fila por fuente; el detalle se abre al tocarla.
+- [x] **Tus ventas salen al instante**, desde el celular (`resumenDeVentas` en `datos/ventas.ts`), sin esperar al servidor. Antes, si había otro
+      producto parecido con código de barras, se elegía ese y decía "sin ventas tuyas"; también se corrigió en `/api/referencias`.
+- [x] Paquete de la app de 6.08 a 4.7 MB: íconos y tipos de letra uno por uno.
+
+#### Fase 5: sin señal
+
+- [x] **Guardar sin señal** (`datos/cola.ts`): compras, ventas, cambios y fotos esperan en el celular y se mandan solos, en orden y una vez. Mientras
+      tanto ya se ven. Lo que el servidor no acepta sale en el inventario para intentarlo otra vez o descartarlo.
+- [x] Precios guardados y fotos en espera (ya estaba): lo buscado se abre sin señal con su fecha.
+- [x] **Reconocer sin señal por lo que se lee**: si el código de barras o la etiqueta de la foto (marca y modelo) son de algo que ya se buscó, salen
+      sus precios guardados con su fecha. El código lo da por verificado; con la etiqueta, Pablo confirma. Ante la duda, la foto se queda en espera.
+- [x] **Reconocer por apariencia: medido y descartado** (2027-01-01, con permiso de Pablo para descargar el modelo). `mobilenet_v3_small` de MediaPipe con
+      107 fotos de 37 artículos (92 de anuncios de eBay y 15 de Pablo). Con una foto guardada por artículo, el primero es el correcto entre 41 y 55 %
+      de las veces; con un límite que casi no se equivoque (1 a 2 %), contesta bien solo de 10 a 18 %. Confunde los mouse Logitech y los routers con la
+      misma carcasa. Las fotos de un mismo anuncio comparten fondo, así que en la vida real sería peor. No se agregó nada a la app.
+
+#### Fases 6 y 7: Muse
+
+- [x] **Publicar con Muse**: el precio aprobado, las fotos y el texto van por el menú de compartir de Android (módulo propio `modules/compartir`).
+- [x] **Conector** (`worker/conector.js` y `worker/muse.js`): servidor MCP con permiso OAuth. Pablo da la dirección y un código de 8 cifras que dura
+      minutos. Muse ve el inventario, guarda el enlace del anuncio, el precio de Marketplace y manda ventas viejas; lo demás (vendido, apartado,
+      otro modelo, otro precio) solo lo propone. No puede borrar. Todo queda en el historial como "Muse".
+- [x] **Precio de Marketplace** aparte, con cuántos anuncios y cuándo; no cuenta para la calculadora.
+- [x] La app da el texto de la tarea diaria para Muse (una vez al día, hasta 5 modelos).
+- [ ] **(Pablo)** Ver si Muse deja agregar un conector con dirección propia en México. Si no, queda compartir y pegar listas, que ya funciona.
+
+#### Fase 8: avisos y reporte
+
+- [x] **Avisos** (`worker/avisos.js`): lleva muchos días publicado o cambió su precio medio. Días y porcentaje en Ajustes (de fábrica, 21 y 15 %).
+      Salen en el inventario y en la ficha y, si Pablo los prende, como notificación sin servicios de terceros (`datos/tarea-avisos.ts`).
+- [x] **Reporte del mes**: ganancia sin gastos, comparación con el mes anterior, lo que se vendió más rápido y ganancia por categoría.
+- [ ] **(Pablo)** En el celular: prender los avisos y ver que llegue uno. Android decide la hora exacta.
+
+#### Retirar la web vieja
+
+- [x] Todas las rutas piden el código del dispositivo; quedan sin él solo la foto de Google Lens y las fotos firmadas para Muse, que duran poco.
+- [x] Se quitó la web (Next.js) y sus librerías. La dirección contesta que Revende es una app, y quita la copia que guardaba el navegador.
+
+- [x] Pruebas: 561 automáticas, 57 del conector de punta a punta y las pantallas en claro y oscuro.

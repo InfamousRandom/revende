@@ -18,14 +18,15 @@ export function ElegirEstado({
 }: {
   valor: EstadoArticulo;
   onCambio: (v: EstadoArticulo) => void;
-  titulo?: string;
+  /** null = ya lo dice lo que lo rodea. */
+  titulo?: string | null;
   /** Al tocar la condición elegida se quita. */
   opcional?: boolean;
   enTarjeta?: boolean;
 }) {
   return (
     <View style={{ gap: Spacing.sm }}>
-      <ThemedText type="cuerpoFuerte">{titulo}</ThemedText>
+      {titulo ? <ThemedText type="cuerpoFuerte">{titulo}</ThemedText> : null}
       <View style={styles.pildoras}>
         {CONDICIONES.map((c) => (
           <Pildora

@@ -23,6 +23,8 @@ const DE_FABRICA: AjustesApi = {
   regla_publicar: -5,
   dias_cache: 7,
   captura_automatica: 1,
+  avisar_dias: 21,
+  avisar_cambio: 15,
 };
 
 type Guardado = 'guardado' | 'guardando' | 'pendiente';

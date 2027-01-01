@@ -4,7 +4,7 @@
  */
 import type { Resultado } from './busqueda';
 
-function mediana(numeros: number[]): number {
+export function mediana(numeros: number[]): number {
   const orden = [...numeros].sort((a, b) => a - b);
   const mitad = Math.floor(orden.length / 2);
   return orden.length % 2 ? orden[mitad] : Math.round((orden[mitad - 1] + orden[mitad]) / 2);

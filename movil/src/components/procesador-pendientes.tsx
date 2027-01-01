@@ -1,11 +1,12 @@
 /**
- * Hace solas las búsquedas guardadas sin señal en cuanto vuelve el internet (una por una).
- * No dibuja nada; la lista y sus resultados se ven en la pestaña Buscar.
+ * Hace solo lo que quedó esperando sin señal en cuanto vuelve el internet: primero guarda compras, ventas y fotos; luego hace las
+ * búsquedas, una por una. No dibuja nada; lo que espera se ve en el inventario y en Buscar.
  */
 import { useNetworkState } from 'expo-network';
 import { useEffect, useRef, useState } from 'react';
 
 import { buscar, SinConexion } from '@/datos/busqueda';
+import { mandarCola, useCola } from '@/datos/cola';
 import { useEmparejado } from '@/datos/emparejado';
 import { actualizarPendiente, usePendientes } from '@/datos/pendientes';
 
@@ -17,6 +18,7 @@ export function ProcesadorPendientes() {
   const red = useNetworkState();
   const { estado } = useEmparejado();
   const pendientes = usePendientes();
+  const hayPorMandar = useCola().some((x) => !x.error);
   const corriendo = useRef(false);
   const [pausaHasta, setPausaHasta] = useState(0);
   const [, setTic] = useState(0);
@@ -24,7 +26,7 @@ export function ProcesadorPendientes() {
   const hayEsperando = pendientes.some((p) => p.estado === 'esperando');
 
   useEffect(() => {
-    if (estado !== 'emparejado' || !conectado || !hayEsperando || corriendo.current) return;
+    if (estado !== 'emparejado' || !conectado || !(hayEsperando || hayPorMandar) || corriendo.current) return;
     const falta = pausaHasta - Date.now();
     if (falta > 0) {
       const t = setTimeout(() => setTic((n) => n + 1), falta);
@@ -32,14 +34,15 @@ export function ProcesadorPendientes() {
     }
     corriendo.current = true;
     void (async () => {
-      for (const p of pendientes.filter((x) => x.estado === 'esperando')) {
+      let haySenal = await mandarCola();
+      for (const p of haySenal ? pendientes.filter((x) => x.estado === 'esperando') : []) {
         actualizarPendiente(p.id, { estado: 'buscando' });
         try {
           actualizarPendiente(p.id, { estado: 'listo', resultado: await buscar(p.entrada), error: undefined });
         } catch (e) {
           // Se volvió a ir la señal: se queda esperando y se reintenta después.
           if (e instanceof SinConexion) {
-            setPausaHasta(Date.now() + ESPERA_MS);
+            haySenal = false;
             actualizarPendiente(p.id, { estado: 'esperando' });
             break;
           }
@@ -47,6 +50,7 @@ export function ProcesadorPendientes() {
         }
       }
       corriendo.current = false;
+      if (!haySenal) setPausaHasta(Date.now() + ESPERA_MS);
     })();
   });
 

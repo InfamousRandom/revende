@@ -1,17 +1,20 @@
-// Worker de Revende: sirve la app (archivos de ./out) y las rutas /api.
+// Worker de Revende: las rutas /api de la app y el conector de Muse.
 import { DurableObject } from 'cloudflare:workers';
 import { ajustes } from './ajustes.js';
 import { anotar } from './anotar.js';
+import { avisos } from './avisos.js';
 import { comparador, sinIncluidos } from './coincide.js';
 import { ENCABEZADO_DISPOSITIVO, json, normalizar, verificarAcceso } from './util.js';
 import { catalogo, codigoDeBarras } from './catalogo.js';
 import { cartas, leerFotoPokemon } from './cartas.js';
 import { guiaPokemon, prepararGuia } from './guia-pokemon.js';
 import { identificarDeportiva, preciosDeportivas } from './deportivas.js';
+import { administrar, conector, esRutaConector } from './conector.js';
 import { ebay } from './ebay.js';
 import { apuntar, estado, leerCuota } from './estado.js';
+import { enlaceValido } from './fotos.js';
 import { inventario } from './inventario.js';
-import { corregir, reconocer, soloDispositivo } from './reconocer.js';
+import { corregir, reconocer } from './reconocer.js';
 import { historial, esRutaHistorial, productosDelCatalogo } from './historial.js';
 import { trabajarDeNoche } from './trabajos.js';
 const MODELO_DEFECTO = 'gemini-3-flash-preview';
@@ -84,8 +87,6 @@ function textoGemini(datos) {
 // POST /api/insight { nombre, nuevo, usado, tus_ventas } → ¿conviene para revender?
 async function insight(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
-  const sinPermiso = await verificarAcceso(request, env);
-  if (sinPermiso) return sinPermiso;
   if (!env.GEMINI_API_KEY) return json({ ok: false, error: 'Falta GEMINI_API_KEY en Cloudflare' }, 500);
   let c = {};
   try {
@@ -111,8 +112,6 @@ No des precios nuevos; si no sabes algo, dilo.`;
 // POST /api/autenticidad (imagen JPEG) → señales visibles de original o de imitación.
 async function autenticidad(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
-  const sinPermiso = await verificarAcceso(request, env);
-  if (sinPermiso) return sinPermiso;
   if (!env.GEMINI_API_KEY) return json({ ok: false, error: 'Falta GEMINI_API_KEY en Cloudflare' }, 500);
   const tipo = (request.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(tipo)) return json({ ok: false, error: 'Manda una foto' }, 415);
@@ -137,8 +136,6 @@ Responde SOLO un objeto JSON: {"nivel": "sin_alertas" | "dudoso" | "posible_imit
 async function analizar(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
   if (!env.GEMINI_API_KEY) return json({ ok: false, error: 'Falta GEMINI_API_KEY en Cloudflare' }, 500);
-  const sinPermiso = await verificarAcceso(request, env);
-  if (sinPermiso) return sinPermiso;
 
   let consulta = '';
   try {
@@ -290,8 +287,6 @@ const buscarSerpApi = (consulta, env) =>
 
 async function precios(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
-  const sinPermiso = await verificarAcceso(request, env);
-  if (sinPermiso) return sinPermiso;
   if (!env.SERPAPI_KEY) return json({ ok: false, error: 'Falta configurar la llave de SerpApi en Cloudflare' }, 500);
 
   let consulta = '';
@@ -506,8 +501,6 @@ const buscarLens = (urlImagen, env) => pedirSerpApi({ engine: 'google_lens', url
 
 async function identificar(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
-  const sinPermiso = await verificarAcceso(request, env);
-  if (sinPermiso) return sinPermiso;
   if (!env.SERPAPI_KEY) return json({ ok: false, error: 'Falta configurar la llave de SerpApi en Cloudflare' }, 500);
   if (!env.FOTOS) return json({ ok: false, error: 'Falta configurar el almacenamiento temporal de fotos' }, 500);
 
@@ -568,8 +561,6 @@ async function servirImagen(nombre, request, env) {
 
 async function cuota(request, env) {
   if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET' }, 405);
-  const sinPermiso = await verificarAcceso(request, env);
-  if (sinPermiso) return sinPermiso;
   if (!env.SERPAPI_KEY) return json({ ok: false, error: 'Falta configurar la llave de SerpApi en Cloudflare' }, 500);
 
   const c = await leerCuota(env);
@@ -594,170 +585,127 @@ export { Trabajos } from './trabajos.js';
 const DE_NOCHE = '0 9 * * *';
 
 export default {
-  // De noche, el respaldo y los precios del inventario; por la tarde, la guía Pokémon del día (ver triggers en wrangler.jsonc).
+  // De noche, el respaldo, los precios del inventario y los avisos; por la tarde, la guía Pokémon del día (ver triggers en wrangler.jsonc).
   async scheduled(evento, env) {
     await (evento.cron === DE_NOCHE ? trabajarDeNoche(env) : prepararGuia(env));
   },
   async fetch(request, bindings, ctx) {
+    const url = new URL(request.url);
+    if (esRutaConector(url.pathname)) return conector(request, bindings, ctx);
+    if (!url.pathname.startsWith('/api/')) return fueraDeLaApi(url.pathname);
     // `esperar`: lo que se apunta en segundo plano termina aunque ya se haya contestado (anotar.js).
     const env = { ...bindings, esperar: (p) => ctx.waitUntil(p) };
-    const url = new URL(request.url);
-    if (request.headers.get('origin') === ORIGEN_EXPO_LOCAL && url.pathname.startsWith('/api/')) {
-      if (request.method === 'OPTIONS') {
-        return new Response(null, {
-          status: 204,
-          headers: {
-            'Access-Control-Allow-Origin': ORIGEN_EXPO_LOCAL,
-            'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers': `Content-Type, ${ENCABEZADO_DISPOSITIVO}`,
-            'Access-Control-Max-Age': '600',
-          },
-        });
-      }
-      return conCors(request, await manejar(request, env, url));
+    if (request.method === 'OPTIONS' && request.headers.get('origin') === ORIGEN_EXPO_LOCAL) {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': ORIGEN_EXPO_LOCAL,
+          'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+          'Access-Control-Allow-Headers': `Content-Type, ${ENCABEZADO_DISPOSITIVO}`,
+          'Access-Control-Max-Age': '600',
+        },
+      });
     }
-    return manejar(request, env, url);
+    return conCors(request, await contestar(request, env, url));
   },
 };
 
-async function manejar(request, env, url) {
-  // Verificacion: dice que esta configurado, sin mostrar valores.
-  if (url.pathname === '/api/salud') {
-    return json({
-      ok: true,
-      gemini: Boolean(env.GEMINI_API_KEY),
-      ia_respaldo: Boolean(env.AI),
-      serpapi: Boolean(env.SERPAPI_KEY),
-      cache: Boolean(env.CACHE),
-      dispositivo: Boolean(env.REVENDE_DISPOSITIVO),
-      mercadolibre: Boolean(env.ML_CLIENT_ID && env.ML_CLIENT_SECRET),
-      ebay: Boolean(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET),
-    });
+/**
+ * Todas las rutas piden el código del dispositivo. Solo hay dos direcciones sin él, las dos imposibles de adivinar y que duran poco:
+ * la foto que descarga Google Lens y las fotos firmadas que ve Muse.
+ */
+async function contestar(request, env, url) {
+  const ruta = url.pathname;
+  try {
+    if (ruta.startsWith('/api/img/')) return await servirImagen(ruta.slice('/api/img/'.length), request, env);
+    const sinPermiso = (await enlaceValido(request, env, url)) ? null : await verificarAcceso(request, env);
+    return sinPermiso ?? (await manejar(ruta, request, env, url));
+  } catch (e) {
+    console.error(ruta, String(e).slice(0, 300));
+    return json({ ok: false, error: 'No se pudo. Intenta de nuevo.' }, 500);
   }
+}
 
-  // App nativa: confirma que el código del dispositivo es correcto (pantalla de emparejar).
-  if (url.pathname === '/api/emparejar') {
-    if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET' }, 405);
-    if (!request.headers.has(ENCABEZADO_DISPOSITIVO)) return json({ ok: false, error: 'Falta el código del dispositivo.' }, 400);
-    return (await verificarAcceso(request, env)) || json({ ok: true });
+const noValido = (usa) => json({ ok: false, error: `Usa ${usa}` }, 405);
+
+function manejar(ruta, request, env, url) {
+  const { method } = request;
+  if (esRutaHistorial(ruta)) return historial(request, env, url);
+  if (/^\/api\/inventario(\/|$)/.test(ruta)) return inventario(request, env, url);
+  if (/^\/api\/avisos(\/|$)/.test(ruta)) return avisos(request, env, url);
+  if (/^\/api\/conector(\/|$)/.test(ruta)) return administrar(request, env, url);
+  switch (ruta) {
+    case '/api/emparejar':
+      return json({ ok: true }); // si llegó hasta aquí, el código es correcto
+    case '/api/salud':
+      return salud(env);
+    case '/api/ajustes':
+      return ajustes(request, env);
+    case '/api/estado':
+      return method === 'POST' ? apuntar(request, env) : method === 'GET' ? estado(env) : noValido('GET o POST');
+    case '/api/reconocer':
+      return reconocer(request, env);
+    case '/api/correcciones':
+      return corregir(request, env);
+    case '/api/codigo':
+      return method === 'GET' ? codigoDeBarras(env, url) : noValido('GET');
+    case '/api/catalogo':
+      return method === 'GET' ? catalogo(env, url) : noValido('GET');
+    case '/api/ebay':
+      return method === 'GET' ? ebay(env, url) : noValido('GET');
+    // Pokémon: la guía con todas las cartas y su precio del día, leer una foto con IA gratuita y TCGdex de respaldo.
+    case '/api/cartas/guia':
+      return method === 'GET' ? guiaPokemon(env, url) : noValido('GET');
+    case '/api/cartas/foto':
+      return leerFotoPokemon(request, env);
+    case '/api/cartas':
+      return method === 'GET' ? cartas(env, url) : noValido('GET');
+    // Deportivas: POST identifica por foto (IA gratuita) y GET da los precios que piden en eBay.
+    case '/api/deportivas':
+      return method === 'POST' ? identificarDeportiva(request, env) : method === 'GET' ? preciosDeportivas(env, url) : noValido('GET o POST');
+    // Estas gastan búsquedas de Google (SerpApi); la cuota no.
+    case '/api/precios':
+      return precios(request, env);
+    case '/api/identificar':
+      return identificar(request, env);
+    case '/api/cuota':
+      return cuota(request, env);
+    case '/api/insight':
+      return insight(request, env);
+    case '/api/autenticidad':
+      return autenticidad(request, env);
+    case '/api/analizar':
+      return analizar(request, env);
+    default:
+      return json({ ok: false, error: 'Ruta no válida' }, 404);
   }
+}
 
-  // Historial (D1): productos y operaciones. Protegido con clave.
-  if (esRutaHistorial(url.pathname)) {
-    try {
-      return await historial(request, env, url);
-    } catch (e) {
-      return json({ ok: false, error: 'Error interno', detalle: String(e).slice(0, 300) }, 500);
-    }
-  }
+/** Qué está configurado, sin mostrar valores. */
+const salud = (env) =>
+  json({
+    ok: true,
+    gemini: Boolean(env.GEMINI_API_KEY),
+    ia_respaldo: Boolean(env.AI),
+    serpapi: Boolean(env.SERPAPI_KEY),
+    cache: Boolean(env.CACHE),
+    dispositivo: Boolean(env.REVENDE_DISPOSITIVO),
+    mercadolibre: Boolean(env.ML_CLIENT_ID && env.ML_CLIENT_SECRET),
+    ebay: Boolean(env.EBAY_CLIENT_ID && env.EBAY_CLIENT_SECRET),
+  });
 
-  // Catálogo de Mercado Libre, código de barras y cartas Pokémon (no gastan SerpApi).
-  if (['/api/catalogo', '/api/codigo', '/api/cartas', '/api/ebay'].includes(url.pathname)) {
-    if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET' }, 405);
-    const sinPermiso = await verificarAcceso(request, env);
-    if (sinPermiso) return sinPermiso;
-    try {
-      if (url.pathname === '/api/cartas') return await cartas(env, url);
-      if (url.pathname === '/api/ebay') return await ebay(env, url);
-      return url.pathname === '/api/catalogo' ? await catalogo(env, url) : await codigoDeBarras(env, url);
-    } catch (e) {
-      return json({ ok: false, error: 'No se pudo consultar el catálogo. Intenta de nuevo.', detalle: String(e).slice(0, 200) }, 502);
-    }
-  }
+// La web vieja se guardaba en el navegador para abrir sin señal: esto la quita de los celulares que la instalaron.
+const QUITAR_WEB = `self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil((async () => {
+  for (const c of await caches.keys()) await caches.delete(c);
+  await self.registration.unregister();
+  for (const v of await self.clients.matchAll({ type: 'window' })) v.navigate(v.url);
+})()));`;
 
-  // Pokémon: todas las cartas con su precio del día para guardarlas en el celular, y leer una foto con IA gratuita.
-  if (url.pathname === '/api/cartas/guia' || url.pathname === '/api/cartas/foto') {
-    try {
-      if (url.pathname === '/api/cartas/foto') return await leerFotoPokemon(request, env);
-      if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET' }, 405);
-      return (await soloDispositivo(request, env)) || (await guiaPokemon(env, url));
-    } catch (e) {
-      console.error(url.pathname, String(e));
-      return json({ ok: false, error: 'No se pudo consultar. Intenta de nuevo.' }, 502);
-    }
-  }
-
-  // Tarjetas deportivas: POST identifica por foto (IA gratuita) y GET da los precios que piden en eBay.
-  if (url.pathname === '/api/deportivas') {
-    try {
-      if (request.method === 'POST') return await identificarDeportiva(request, env);
-      if (request.method !== 'GET') return json({ ok: false, error: 'Usa GET o POST' }, 405);
-      return (await soloDispositivo(request, env)) || (await preciosDeportivas(env, url));
-    } catch (e) {
-      console.error(url.pathname, String(e));
-      return json({ ok: false, error: 'No se pudo consultar. Intenta de nuevo.' }, 502);
-    }
-  }
-
-  // Inventario, estado y ajustes de la app: solo con el código del dispositivo.
-  if (['/api/estado', '/api/ajustes', '/api/inventario'].includes(url.pathname) || url.pathname.startsWith('/api/inventario/')) {
-    try {
-      const sinPermiso = await soloDispositivo(request, env);
-      if (sinPermiso) return sinPermiso;
-      if (url.pathname.startsWith('/api/inventario')) return await inventario(request, env, url);
-      if (url.pathname === '/api/ajustes') return await ajustes(request, env);
-      if (request.method === 'POST') return await apuntar(request, env);
-      return request.method === 'GET' ? await estado(env) : json({ ok: false, error: 'Usa GET o POST' }, 405);
-    } catch (e) {
-      console.error(url.pathname, String(e));
-      return json({ ok: false, error: 'Error interno' }, 500);
-    }
-  }
-
-  if (url.pathname.startsWith('/api/img/')) {
-    return servirImagen(url.pathname.slice('/api/img/'.length), request, env);
-  }
-
-  // Reconocer aparatos con IA y recordar correcciones (exigen el código del dispositivo).
-  if (url.pathname === '/api/reconocer' || url.pathname === '/api/correcciones') {
-    try {
-      return url.pathname === '/api/reconocer' ? await reconocer(request, env) : await corregir(request, env);
-    } catch (e) {
-      console.error(url.pathname, String(e));
-      return json({ ok: false, error: 'Error interno' }, 500);
-    }
-  }
-
-  if (url.pathname === '/api/identificar') {
-    try {
-      return await identificar(request, env);
-    } catch (e) {
-      return json({ ok: false, error: 'Error interno', detalle: String(e).slice(0, 300) }, 500);
-    }
-  }
-
-  if (url.pathname === '/api/cuota') {
-    try {
-      return await cuota(request, env);
-    } catch (e) {
-      return json({ ok: false, error: 'Error interno', detalle: String(e).slice(0, 300) }, 500);
-    }
-  }
-
-  if (url.pathname === '/api/precios') {
-    try {
-      return await precios(request, env);
-    } catch (e) {
-      return json({ ok: false, error: 'Error interno', detalle: String(e).slice(0, 300) }, 500);
-    }
-  }
-
-  if (url.pathname === '/api/insight' || url.pathname === '/api/autenticidad') {
-    try {
-      return url.pathname === '/api/insight' ? await insight(request, env) : await autenticidad(request, env);
-    } catch (e) {
-      return json({ ok: false, error: 'Error interno', detalle: String(e).slice(0, 300) }, 500);
-    }
-  }
-
-  if (url.pathname === '/api/analizar') {
-    try {
-      return await analizar(request, env);
-    } catch (e) {
-      return json({ ok: false, error: 'Error interno', detalle: String(e).slice(0, 300) }, 500);
-    }
-  }
-
-  // Todo lo demas: la app.
-  return env.ASSETS.fetch(request);
+function fueraDeLaApi(ruta) {
+  if (ruta === '/sw.js') return new Response(QUITAR_WEB, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' } });
+  return new Response(ruta === '/' ? 'Revende ahora es una app de Android.' : 'No encontrada', {
+    status: ruta === '/' ? 200 : 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' },
+  });
 }

@@ -1,17 +1,15 @@
 // Fase 3: historial en D1 (catálogo de productos y operaciones de compra/venta).
-// Sin clave (decisión de Pablo, 2026-10-16): como precios, solo acepta llamadas desde la app.
 import { esGenerico, mismoArticulo } from './coincide.js';
 import { escribirCsv } from './csv.js';
 import { mediosGuardados } from './ebay.js';
 import { borrarFoto, borrarFotosDeOperacion, hacerPortada, listarFotos, ordenarFotos, servirFoto, subirFoto } from './fotos.js';
 import {
-  cambiarOperacion, codigoDe, completarOperacion, condicion, ErrorDatos, fallar, fecha, hoyMexico, insertarOperacion, insertarProducto,
+  AHORA, cambiarOperacion, codigoDe, completarOperacion, condicion, ErrorDatos, fallar, fecha, hoyMexico, insertarOperacion, insertarProducto,
   leerOperacion, limpiarOperacion, limpiarProducto, MAX_TEXTO, opcion, pesos, SELECT_OPERACION, texto, textoBusqueda,
 } from './operaciones.js';
-import { importarEnTurno } from './trabajos.js';
-import { json, normalizar, verificarAcceso } from './util.js';
+import { json, normalizar } from './util.js';
 
-export const esRutaHistorial = (ruta) => /^\/api\/(productos|operaciones|referencias|capturas|exportar|importar|fotos|valor-inventario|gastos)(\/|$)/.test(ruta);
+export const esRutaHistorial = (ruta) => /^\/api\/(productos|operaciones|referencias|capturas|exportar|fotos|valor-inventario|gastos)(\/|$)/.test(ruta);
 
 const FUENTES = ['marketplace', 'ml_usado', 'otro'];
 
@@ -28,13 +26,6 @@ const resumir = (precios) =>
   precios.length ? { n: precios.length, mediana: Math.round(mediana(precios)), min: Math.min(...precios), max: Math.max(...precios) } : null;
 
 // ---------- Utilidades ----------
-
-async function verificarHistorial(request, env) {
-  const fuera = await verificarAcceso(request, env);
-  if (fuera) return fuera;
-  if (!env.DB) return json({ ok: false, error: 'Falta configurar la base de datos (D1)' }, 500);
-  return null;
-}
 
 async function leerCuerpo(request) {
   try {
@@ -73,7 +64,7 @@ async function productosQueCoinciden(env, q) {
   const consulta = (union) =>
     env.DB.prepare(
       `SELECT p.*, (SELECT count(*) FROM operaciones o WHERE o.producto_id = p.id) AS operaciones,
-         (${aciertos}) AS aciertos, (p.codigo_barras = ?) AS por_codigo
+         (${aciertos}) AS aciertos, coalesce(p.codigo_barras = ?, 0) AS por_codigo
        FROM productos p
        WHERE p.codigo_barras = ? OR (${palabras.map(() => coincide).join(union)})
        ORDER BY por_codigo DESC, aciertos DESC, (p.busqueda LIKE ? ESCAPE '\\') DESC, operaciones DESC, length(p.nombre)
@@ -97,10 +88,9 @@ async function productoParaReferencias(env, q) {
   const candidatos = (await productosQueCoinciden(env, importantes.join(' '))).filter(
     (p) => p.por_codigo || mismoArticulo(p.nombre, q),
   );
-  return {
-    producto: candidatos[0] || null,
-    otros: candidatos.slice(1, 4).map((p) => ({ id: p.id, nombre: p.nombre })),
-  };
+  // El que se llama igual va primero, aunque otro parecido tenga más ventas.
+  const [producto = null, ...otros] = [...candidatos].sort((a, b) => (normalizar(b.nombre) === q) - (normalizar(a.nombre) === q));
+  return { producto, otros: otros.slice(0, 3).map((p) => ({ id: p.id, nombre: p.nombre })), iguales: candidatos.map((p) => p.id) };
 }
 
 // Productos de tu catálogo que coinciden con los nombres detectados en una foto (Fase 4).
@@ -171,11 +161,18 @@ async function crearOperacion(request, env) {
   }
 }
 
-/** `producto` ({ nombre, modelo, marca, categoria }) corrige qué artículo es; lo demás son datos de la operación. */
 async function actualizarOperacion(request, env, id) {
+  const operacion = await cambiarArticulo(env, id, await leerCuerpo(request));
+  return operacion ? json({ ok: true, operacion }) : json({ ok: false, error: 'Esa operación no existe' }, 404);
+}
+
+/**
+ * Cambia un artículo y lo regresa como quedó; null si no existe. `producto` ({ nombre, modelo, marca, categoria }) corrige qué
+ * artículo es; lo demás son datos de la operación.
+ */
+export async function cambiarArticulo(env, id, c, origen = 'yo') {
   const antes = await leerOperacion(env, id);
-  if (!antes) return json({ ok: false, error: 'Esa operación no existe' }, 404);
-  const c = await leerCuerpo(request);
+  if (!antes) return null;
   const cambios = limpiarOperacion(c);
   const corrige = c.producto && typeof c.producto === 'object';
   if (!Object.keys(cambios).length && !corrige) fallar('No hay cambios');
@@ -185,12 +182,31 @@ async function actualizarOperacion(request, env, id) {
     Object.assign(despues, { producto_id: p.id, producto: p.nombre });
   } else if (despues.producto_id !== antes.producto_id) {
     const p = await env.DB.prepare('SELECT nombre FROM productos WHERE id = ?').bind(despues.producto_id).first();
-    if (!p) return json({ ok: false, error: 'Ese producto no existe' }, 404);
+    if (!p) fallar('Ese producto no existe');
     despues.producto = p.nombre;
   }
-  const sentencias = cambiarOperacion(env, antes, await agregarPrecioNuevo(env, completarOperacion(despues)));
-  if (sentencias.length) await env.DB.batch(sentencias);
-  return json({ ok: true, operacion: await leerOperacion(env, id) });
+  const sentencias = cambiarOperacion(env, antes, await agregarPrecioNuevo(env, completarOperacion(despues)), origen);
+  if (sentencias.length) await env.DB.batch([...sentencias, ...(origen === 'yo' ? cerrarPropuestas(env, antes, despues) : [])]);
+  return leerOperacion(env, id);
+}
+
+/** Lo que Pablo ya hizo por su cuenta deja de estar pendiente como propuesta de Muse. */
+function cerrarPropuestas(env, antes, despues) {
+  const cambio = (campo) => (antes[campo] ?? null) !== (despues[campo] ?? null);
+  const fuera = cambio('fecha_venta') || cambio('fecha_descartado');
+  const resueltas = [
+    (fuera || cambio('fecha_apartado')) && 'apartado',
+    (fuera || cambio('precio_venta')) && 'vendido',
+    (fuera || cambio('precio_publicado')) && 'precio',
+    cambio('producto') && 'modelo',
+  ].filter(Boolean);
+  if (!resueltas.length) return [];
+  return [
+    env.DB.prepare(
+      `UPDATE avisos SET cerrado_en = ${AHORA}, respuesta = 'ya-no'
+       WHERE operacion_id = ? AND tipo = 'propuesta' AND cerrado_en IS NULL AND datos ->> 'que' IN (SELECT value FROM json_each(?))`,
+    ).bind(antes.id, JSON.stringify(resueltas)),
+  ];
 }
 
 /**
@@ -296,14 +312,17 @@ async function referencias(env, url) {
 
   let producto = null;
   let otros = [];
+  // El mismo artículo puede estar con dos nombres («PS4 Slim» y «PlayStation 4 Slim»): cuentan las ventas de todos.
+  let iguales;
   if (productoId) {
     const id = Number(productoId);
     if (!Number.isInteger(id) || id <= 0) fallar('producto_id inválido');
     producto = await env.DB.prepare('SELECT * FROM productos WHERE id = ?').bind(id).first();
   } else if (q) {
-    ({ producto, otros } = await productoParaReferencias(env, q));
+    ({ producto, otros, iguales } = await productoParaReferencias(env, q));
   } else fallar('Indica producto_id o q');
   if (!producto) return json({ ok: true, producto: null });
+  const suyos = JSON.stringify(iguales ?? [producto.id]);
 
   if (precioNuevo && env.CACHE) {
     await env.CACHE.put(claveNuevo(producto.id), JSON.stringify({ precio: precioNuevo, fecha: hoyMexico() }), {
@@ -318,16 +337,16 @@ async function referencias(env, url) {
          CASE WHEN precio_publicado IS NOT NULL THEN precio_publicado - precio_venta END AS descuento,
          CAST(julianday(fecha_venta) - julianday(fecha_compra) AS INTEGER) AS dias
        FROM operaciones
-       WHERE producto_id = ? AND fecha_venta IS NOT NULL AND fecha_venta >= ?
+       WHERE producto_id IN (SELECT value FROM json_each(?)) AND fecha_venta IS NOT NULL AND fecha_venta >= ?
        ORDER BY fecha_venta DESC, id DESC`,
     )
-      .bind(producto.id, desde)
+      .bind(suyos, desde)
       .all(),
     env.DB.prepare(
       `SELECT id, precio, fecha, fuente, condicion, url FROM capturas_usado
-       WHERE producto_id = ? AND fecha >= ? ORDER BY fecha DESC, id DESC`,
+       WHERE producto_id IN (SELECT value FROM json_each(?)) AND fecha >= ? ORDER BY fecha DESC, id DESC`,
     )
-      .bind(producto.id, desde)
+      .bind(suyos, desde)
       .all(),
   ]);
 
@@ -374,7 +393,8 @@ async function referencias(env, url) {
     }
   }
 
-  return json({ ok: true, producto, otros, ventas, capturas, resumen, contraste, estimacion });
+  const marketplace = (await preciosMarketplace(env, [producto.nombre])).get(normalizar(producto.nombre)) ?? null;
+  return json({ ok: true, producto, otros, ventas, capturas, resumen, contraste, estimacion, marketplace });
 }
 
 // ---------- Capturas de precio de usado (lo que vi publicado en Marketplace, ML, etc.) ----------
@@ -445,7 +465,7 @@ async function valorInventario(env) {
      WHERE o.fecha_venta IS NULL AND o.fecha_descartado IS NULL`,
   ).all();
   const nombres = [...new Set(ops.map((o) => normalizar(o.nombre)))];
-  const [{ results }, medios] = await Promise.all([
+  const [{ results }, medios, marketplace] = await Promise.all([
     env.DB.prepare(
       `SELECT consulta, fecha, usado FROM precios_vistos
        WHERE usado IS NOT NULL AND consulta IN (SELECT value FROM json_each(?)) ORDER BY fecha`,
@@ -453,14 +473,16 @@ async function valorInventario(env) {
       .bind(JSON.stringify(nombres))
       .all(),
     mediosGuardados(env, nombres),
+    preciosMarketplace(env, nombres),
   ]);
   const vistos = new Map(results.map((r) => [r.consulta, r])); // queda el más reciente
   const articulos = ops.map((o) => {
     const v = vistos.get(normalizar(o.nombre));
     const m = medios.get(normalizar(o.nombre));
     const medio = m ? { precio: m.rango.mediana, min: m.rango.min, max: m.rango.max, cuentan: m.cuentan, fecha: m.fecha } : null;
-    if (o.precio_publicado) return { id: o.id, precio: o.precio_publicado, fuente: 'publicado', fecha: null, medio };
-    return { id: o.id, precio: v?.usado ?? null, fuente: v ? 'google' : null, fecha: v?.fecha ?? null, medio };
+    const comun = { id: o.id, medio, marketplace: marketplace.get(normalizar(o.nombre)) ?? null };
+    if (o.precio_publicado) return { ...comun, precio: o.precio_publicado, fuente: 'publicado', fecha: null };
+    return { ...comun, precio: v?.usado ?? null, fuente: v ? 'google' : null, fecha: v?.fecha ?? null };
   });
   return json({ ok: true, articulos });
 }
@@ -478,7 +500,7 @@ const COLUMNAS_CSV = [
   'codigo_articulo', 'producto', 'categoria', 'marca', 'modelo', 'variante', 'codigo_barras', 'condicion',
   'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado', 'fecha_publicado', 'fecha_apartado',
   'precio_venta', 'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn', 'precio_nuevo_ref', 'notas',
-  'fecha_descartado', 'verificado_por', 'trae_cargador', 'trae_caja',
+  'fecha_descartado', 'verificado_por', 'trae_cargador', 'trae_caja', 'enlace_anuncio',
 ];
 
 async function exportar(env) {
@@ -497,33 +519,19 @@ async function exportar(env) {
   });
 }
 
-// Para la web vieja, que no sabe preguntar: lo que hay que decidir se cuenta como error. La app usa /api/inventario/importar.
-async function importar(request, env, url) {
-  const probado = url.searchParams.get('probar') === '1';
-  const r = await importarEnTurno(env, { texto: await request.text(), guarda: !probado });
-  if (!r.ok) fallar(r.error);
-  const con = (que) => r.renglones.filter((x) => x.que === que);
-  const errores = [
-    ...con('error'),
-    ...con('falta-precio').map((x) => ({ ...x, error: 'Falta el precio' })),
-    ...con('decidir').map((x) => ({ ...x, error: 'se parece a algo que ya tienes; impórtalo desde la app del celular' })),
-  ];
-  return json({
-    ok: true,
-    ...(probado ? { probado } : { importado: true }),
-    registros: con('nueva').length + con('vende').length,
-    productos_nuevos: r.productosNuevos,
-    repetidos: con('repetida').length,
-    errores: errores.slice(0, 20).map(({ linea, error }) => ({ linea, error })),
-    con_error: errores.length,
-  });
-}
-
 // ---------- Enrutador ----------
 
+/** «Precio Marketplace (Muse)» de esos nombres: nombre normalizado → { precio, minimo, maximo, cuantos, fecha }. */
+export async function preciosMarketplace(env, nombres) {
+  if (!nombres.length) return new Map();
+  const { results } = await env.DB.prepare('SELECT * FROM precios_marketplace WHERE consulta IN (SELECT value FROM json_each(?))')
+    .bind(JSON.stringify([...new Set(nombres.map(normalizar))]))
+    .all();
+  return new Map(results.map(({ consulta, ...p }) => [consulta, p]));
+}
+
 export async function historial(request, env, url) {
-  const sinPermiso = await verificarHistorial(request, env);
-  if (sinPermiso) return sinPermiso;
+  if (!env.DB) return json({ ok: false, error: 'Falta configurar la base de datos (D1)' }, 500);
   const ruta = url.pathname;
   const metodo = request.method;
   try {
@@ -545,7 +553,6 @@ export async function historial(request, env, url) {
     const unGasto = /^\/api\/gastos\/(\d+)$/.exec(ruta);
     if (unGasto && metodo === 'DELETE') return await borrarGasto(env, Number(unGasto[1]));
     if (ruta === '/api/exportar' && metodo === 'GET') return await exportar(env);
-    if (ruta === '/api/importar' && metodo === 'POST') return await importar(request, env, url);
     const unaOperacion = /^\/api\/operaciones\/(\d+)$/.exec(ruta);
     if (unaOperacion) {
       const id = Number(unaOperacion[1]);

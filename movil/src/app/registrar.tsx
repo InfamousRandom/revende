@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { ChevronDown, ChevronUp } from 'lucide-react-native';
+import { ChevronDown, ChevronUp } from '@/components/iconos';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 
@@ -14,8 +14,8 @@ import { AvisoEjemplo } from '@/components/ui';
 import { IconSize, Spacing, TocableMinimo } from '@/constants/theme';
 import type { EstadoArticulo } from '@/datos/ajustes';
 import { hoy, nuevaClave, useArticulos } from '@/datos/articulos';
+import { guardarFotos } from '@/datos/cola';
 import { pesos } from '@/datos/formato';
-import { subirFotos } from '@/datos/fotos';
 import { dice, productosDe } from '@/datos/inventario';
 import { NOMBRE_CONDICION, nombreCategoria, type Condicion } from '@/datos/tipos';
 import { cambiarObjeto } from '@/datos/toma';
@@ -36,7 +36,7 @@ function fotosDe(foto?: string, extra?: string): string[] {
  */
 export default function Registrar() {
   const params = useLocalSearchParams<{ nombre?: string; marca?: string; codigo?: string; categoria?: string; maximo?: string; precio?: string; foto?: string; extra?: string; verificado?: string; condicion?: string; cargador?: string; caja?: string; vivo?: string }>();
-  const { articulos, sonDeEjemplo, registrar, refrescar } = useArticulos();
+  const { articulos, sonDeEjemplo, registrar } = useArticulos();
   const theme = useTheme();
 
   const [clave] = useState(nuevaClave);
@@ -97,12 +97,9 @@ export default function Registrar() {
       setOcupado(false);
       return setError(r.error);
     }
-    // La primera foto queda de portada. Si alguna falla, el artículo ya quedó y se puede agregar desde su ficha.
+    // La primera foto queda de portada. Suben solas mientras tanto.
     const fotos = fotosDe(params.foto, params.extra);
-    if (!sonDeEjemplo && fotos.length) {
-      await subirFotos(r.datos.id, fotos);
-      await refrescar(r.datos.id);
-    }
+    if (!sonDeEjemplo && fotos.length) await guardarFotos(r.datos.id, fotos);
     setOcupado(false);
     // Desde la cámara en vivo se regresa a ella: puede haber más cosas por registrar.
     if (params.vivo) {

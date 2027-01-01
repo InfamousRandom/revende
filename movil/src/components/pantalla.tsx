@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { ChevronLeft, X } from 'lucide-react-native';
+import { ChevronLeft, X } from '@/components/iconos';
 import type { ReactNode } from 'react';
 import { KeyboardAvoidingView, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -30,18 +30,37 @@ export function Pantalla({ titulo, accion, children }: { titulo: string; accion?
   );
 }
 
+/** La barra de arriba de las pantallas interiores: cerrar o regresar, título y lo que se pueda hacer. */
+export function BarraSuperior({
+  titulo = '',
+  cerrar = false,
+  onSalir = regresar,
+  children,
+}: {
+  titulo?: string;
+  /** Con ✕ en vez de la flecha. */
+  cerrar?: boolean;
+  onSalir?: () => void;
+  children?: ReactNode;
+}) {
+  return (
+    <View style={styles.barra}>
+      <BotonRedondo etiqueta={cerrar ? 'Cerrar' : 'Regresar'} Icono={cerrar ? X : ChevronLeft} onPress={onSalir} />
+      <ThemedText type="subtitulo" accessibilityRole="header" numberOfLines={1} style={{ flex: 1 }}>
+        {titulo}
+      </ThemedText>
+      {children}
+    </View>
+  );
+}
+
 /** Pantalla a la que se entra desde otra: botón de regresar y título chico. */
-export function PantallaInterior({ titulo, children }: { titulo: string; children: ReactNode }) {
+export function PantallaInterior({ titulo, accion, children }: { titulo: string; accion?: ReactNode; children: ReactNode }) {
   const theme = useTheme();
 
   return (
     <SafeAreaView edges={['top', 'bottom']} style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <View style={styles.barra}>
-        <BotonRedondo etiqueta="Regresar" Icono={ChevronLeft} onPress={regresar} />
-        <ThemedText type="subtitulo" accessibilityRole="header" style={{ flex: 1 }}>
-          {titulo}
-        </ThemedText>
-      </View>
+      <BarraSuperior titulo={titulo}>{accion}</BarraSuperior>
       {children}
     </SafeAreaView>
   );
@@ -69,12 +88,7 @@ export function PantallaFormulario({
 
   return (
     <SafeAreaView edges={['top']} style={[styles.contenedor, { backgroundColor: theme.fondo }]}>
-      <View style={styles.barra}>
-        <BotonRedondo etiqueta="Cerrar" Icono={X} onPress={regresar} />
-        <ThemedText type="subtitulo" accessibilityRole="header" style={{ flex: 1 }}>
-          {titulo}
-        </ThemedText>
-      </View>
+      <BarraSuperior titulo={titulo} cerrar />
       {/* También en Android: la pantalla ya no se encoge sola cuando sale el teclado. */}
       <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.formulario} keyboardShouldPersistTaps="handled">

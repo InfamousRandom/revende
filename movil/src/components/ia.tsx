@@ -1,5 +1,5 @@
 /** Tarjetas de IA (Fase V8). Solo se muestran si están activas en FUNCIONES. */
-import { ExternalLink, ShieldCheck, Sparkles } from 'lucide-react-native';
+import { ExternalLink, ShieldCheck, Sparkles } from '@/components/iconos';
 import { useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 

@@ -50,6 +50,7 @@ const COLUMNAS = {
   verificado_por: [/^verificado por$/],
   trae_cargador: [/^(trae )?cargador$/],
   trae_caja: [/^(trae )?caja$/],
+  enlace_anuncio: [/^(enlace|link|url)( (del? )?(anuncio|publicacion))?$/],
   condicion: [/^(condicion|condition|estado del (articulo|producto))$/],
   // A veces dice si se vendió y a veces cómo está el artículo: se ve en cada renglón.
   estado: [/^(estado|estatus|status|situacion|disponibilidad|availability|vendido|sold)$/],
@@ -240,7 +241,7 @@ export function nombreDeLista(anuncio, modelo) {
 const DATOS = [
   'condicion', 'precio_compra', 'fecha_compra', 'lugar_compra', 'precio_publicado', 'fecha_publicado', 'fecha_apartado', 'precio_venta',
   'fecha_venta', 'canal', 'envio_mxn', 'otros_gastos_mxn', 'precio_nuevo_ref', 'fecha_descartado', 'verificado_por', 'trae_cargador',
-  'trae_caja',
+  'trae_caja', 'enlace_anuncio',
 ];
 
 /**

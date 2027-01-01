@@ -1,6 +1,7 @@
 /** Piezas reutilizables de la interfaz: miniatura, píldoras, tarjeta, botones y avisos. */
 import { Image } from 'expo-image';
 import {
+  BadgeCheck,
   Disc3,
   ExternalLink,
   FlaskConical,
@@ -12,9 +13,10 @@ import {
   Shirt,
   ToyBrick,
   type LucideIcon,
-} from 'lucide-react-native';
-import type { ReactNode } from 'react';
+} from '@/components/iconos';
+import { Children, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
 import { fuenteFoto } from '@/datos/api';
@@ -42,10 +44,13 @@ function IconoCategoria({ categoria, size, color }: { categoria: string | null; 
 export function Miniatura({
   categoria,
   portadaId = null,
+  fotoLocal = null,
   tamano = 'grande',
 }: {
   categoria: string | null;
   portadaId?: number | null;
+  /** La foto del celular, mientras se sube. */
+  fotoLocal?: string | null;
   tamano?: 'grande' | 'chica';
 }) {
   const theme = useTheme();
@@ -53,10 +58,10 @@ export function Miniatura({
   const chica = tamano === 'chica';
   const estilo = [chica ? styles.miniaturaChica : styles.miniaturaGrande, { backgroundColor: theme.superficieAlta }];
 
-  if (portadaId != null) {
+  if (portadaId != null || fotoLocal) {
     return (
       <Image
-        source={fuenteFoto(portadaId, codigo)}
+        source={portadaId != null ? fuenteFoto(portadaId, codigo) : { uri: fotoLocal! }}
         style={estilo}
         contentFit="cover"
         transition={150}
@@ -111,15 +116,17 @@ export function Tarjeta({ children, style }: { children: ReactNode; style?: Styl
 }
 
 /** Título de una tarjeta y para qué sirve. */
-export function TituloTarjeta({ texto, ayuda }: { texto: string; ayuda: string }) {
+export function TituloTarjeta({ texto, ayuda }: { texto: string; ayuda?: string }) {
   return (
     <View style={{ gap: Spacing.xs }}>
       <ThemedText type="cuerpoFuerte" accessibilityRole="header">
         {texto}
       </ThemedText>
-      <ThemedText type="chico" themeColor="textoSecundario">
-        {ayuda}
-      </ThemedText>
+      {ayuda ? (
+        <ThemedText type="chico" themeColor="textoSecundario">
+          {ayuda}
+        </ThemedText>
+      ) : null}
     </View>
   );
 }
@@ -165,14 +172,15 @@ export function Boton({
 }
 
 /** Botón de un solo icono para las barras de arriba. */
-export function BotonRedondo({ etiqueta, Icono, onPress }: { etiqueta: string; Icono: LucideIcon; onPress: () => void }) {
+export function BotonRedondo({ etiqueta, Icono, apagado = false, onPress }: { etiqueta: string; Icono: LucideIcon; apagado?: boolean; onPress: () => void }) {
   const theme = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={etiqueta}
+      disabled={apagado}
       onPress={onPress}
-      style={({ pressed }) => [styles.redondo, { backgroundColor: theme.superficie, opacity: pressed ? 0.6 : 1 }]}>
+      style={({ pressed }) => [styles.redondo, { backgroundColor: theme.superficie, opacity: apagado ? 0.35 : pressed ? 0.6 : 1 }]}>
       <Icono size={IconSize.md} color={theme.texto} />
     </Pressable>
   );
@@ -202,7 +210,7 @@ export function EtiquetaEstado({ estado }: { estado: Estado }) {
   const [fondo, texto] = colores[estado] ?? [theme.superficieAlta, theme.textoSecundario];
 
   return (
-    <View style={[styles.etiqueta, { backgroundColor: fondo }]}>
+    <View style={[styles.etiqueta, { alignSelf: 'center', backgroundColor: fondo }]}>
       <ThemedText type="etiqueta" style={{ color: texto }}>
         {NOMBRE_ESTADO[estado]}
       </ThemedText>
@@ -218,6 +226,38 @@ export function Destacado({ texto }: { texto: string }) {
       <ThemedText type="etiqueta" style={{ color: theme.sobreDestacado }}>
         {texto}
       </ThemedText>
+    </View>
+  );
+}
+
+/** Qué tan seguro es el modelo. El color no es el único indicador: siempre lleva la palabra. */
+export function Seguro({ verificado }: { verificado: boolean }) {
+  const theme = useTheme();
+  if (!verificado) return <Destacado texto="APROXIMADO" />;
+  return (
+    <View style={[styles.etiqueta, styles.seguro, { backgroundColor: theme.dinero }]}>
+      <BadgeCheck size={14} color={theme.sobreDinero} />
+      <ThemedText type="etiqueta" style={{ color: theme.sobreDinero }}>
+        VERIFICADO
+      </ThemedText>
+    </View>
+  );
+}
+
+/** Lo que se puede hacer en la pantalla, siempre abajo y a la mano. Como mucho dos botones, y solo uno es el principal. */
+export function BarraDeAcciones({ pregunta, enHoja = false, children }: { pregunta?: string; /** La hoja ya trae su margen y su fondo. */ enHoja?: boolean; children: ReactNode }) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  return (
+    <View style={enHoja ? { gap: Spacing.sm } : [styles.acciones, { borderTopColor: theme.borde, backgroundColor: theme.fondo, paddingBottom: Math.max(insets.bottom, Spacing.md) }]}>
+      {pregunta ? (
+        <ThemedText type="chico" themeColor="textoSecundario" style={{ textAlign: 'center' }}>
+          {pregunta}
+        </ThemedText>
+      ) : null}
+      <View style={styles.botones}>
+        {Children.map(children, (boton) => (boton ? <View style={{ flex: 1 }}>{boton}</View> : null))}
+      </View>
     </View>
   );
 }
@@ -286,6 +326,21 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.sm,
     paddingVertical: 2,
     borderRadius: Radius.sm,
+  },
+  seguro: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.xs,
+  },
+  acciones: {
+    gap: Spacing.sm,
+    paddingHorizontal: Spacing.lg,
+    paddingTop: Spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  botones: {
+    flexDirection: 'row',
+    gap: Spacing.md,
   },
   aviso: {
     flexDirection: 'row',

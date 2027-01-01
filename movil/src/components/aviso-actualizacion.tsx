@@ -3,7 +3,7 @@
  * aviso permite aplicarla en el momento en vez de esperar a la próxima vez que se abra.
  */
 import * as Updates from 'expo-updates';
-import { RefreshCw } from 'lucide-react-native';
+import { RefreshCw } from '@/components/iconos';
 import { Pressable, StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 

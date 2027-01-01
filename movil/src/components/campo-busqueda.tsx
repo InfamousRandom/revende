@@ -1,4 +1,4 @@
-import { Search, X } from 'lucide-react-native';
+import { Search, X } from '@/components/iconos';
 import { useState } from 'react';
 import { Pressable, StyleSheet, TextInput, View } from 'react-native';
 
@@ -10,18 +10,18 @@ import { useTheme } from '@/hooks/use-theme';
 type Props = {
   etiqueta: string;
   placeholder: string;
-  valorInicial?: string;
+  valor: string;
+  onValor: (texto: string) => void;
   autoFocus?: boolean;
   /** Se llama solo al confirmar (Enter o lupa), nunca mientras se escribe: cuida la cuota de búsquedas. */
   onBuscar: (consulta: string) => void;
 };
 
 /** Campo de búsqueda por nombre y/o modelo. */
-export function CampoBusqueda({ etiqueta, placeholder, valorInicial = '', autoFocus, onBuscar }: Props) {
+export function CampoBusqueda({ etiqueta, placeholder, valor, onValor, autoFocus, onBuscar }: Props) {
   const theme = useTheme();
-  const [texto, setTexto] = useState(valorInicial);
   const [errorVoz, setErrorVoz] = useState<string | null>(null);
-  const consulta = texto.trim();
+  const consulta = valor.trim();
   const buscar = () => {
     if (consulta.length >= 2) onBuscar(consulta);
   };
@@ -31,8 +31,8 @@ export function CampoBusqueda({ etiqueta, placeholder, valorInicial = '', autoFo
       <View style={[styles.campo, { backgroundColor: theme.superficie }]}>
         <TextInput
           accessibilityLabel={etiqueta}
-          value={texto}
-          onChangeText={setTexto}
+          value={valor}
+          onChangeText={onValor}
           onSubmitEditing={buscar}
           placeholder={placeholder}
           placeholderTextColor={theme.textoTenue}
@@ -41,11 +41,11 @@ export function CampoBusqueda({ etiqueta, placeholder, valorInicial = '', autoFo
           autoFocus={autoFocus}
           style={[styles.entrada, { color: theme.texto }]}
         />
-        {texto ? (
+        {valor ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Borrar texto"
-            onPress={() => setTexto('')}
+            onPress={() => onValor('')}
             hitSlop={8}
             style={styles.icono}>
             <X size={IconSize.sm} color={theme.textoTenue} />
@@ -54,7 +54,7 @@ export function CampoBusqueda({ etiqueta, placeholder, valorInicial = '', autoFo
         <BotonVoz
           onTexto={(t) => {
             setErrorVoz(null);
-            setTexto(t);
+            onValor(t);
           }}
           onError={setErrorVoz}
         />

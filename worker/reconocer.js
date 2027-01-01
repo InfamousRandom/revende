@@ -4,7 +4,7 @@
 import { anotar } from './anotar.js';
 import { esGenerico } from './coincide.js';
 import { modelosDelNumero } from './ebay.js';
-import { ENCABEZADO_DISPOSITIVO, json, normalizar, sinEsperar, verificarAcceso } from './util.js';
+import { json, normalizar, recuadroDe, sinEsperar } from './util.js';
 
 const MODELO_GEMINI = 'gemini-3.1-flash-lite';
 const MODELO_GEMINI_DOS = 'gemini-3.5-flash-lite';
@@ -127,7 +127,7 @@ const workersAi = {
         },
       ],
       temperature: 0,
-      max_tokens: 1200,
+      max_tokens: que.maximo ?? 1200,
       chat_template_kwargs: { enable_thinking: false },
     });
     let reloj;
@@ -223,9 +223,7 @@ export function leerObjetos(texto) {
       if (decide) nombre = nombreCompleto(marca ?? '', decide);
       // Familia: hay varias versiones posibles y el nombre dado no es una de ellas ("Nighthawk").
       const familia = !decide && opciones.length > 0 && !opciones.some((c) => normalizar(c) === normalizar(nombre));
-      const r = (Array.isArray(o.recuadro?.[0]) ? o.recuadro[0] : o.recuadro)?.map?.(Number);
-      const recuadro =
-        r?.length === 4 && r.every((n) => n >= 0 && n <= 1000) && r[2] > r[0] && r[3] > r[1] ? r : null;
+      const recuadro = recuadroDe(o.recuadro);
       const confianza = Math.min(1, Math.max(0, Number(o.confianza) || 0));
       return { nombre, marca, familia, sinModelo, numeros, deNumero, opciones: opciones.filter((c) => normalizar(c) !== normalizar(nombre)), confianza, recuadro };
     })
@@ -277,13 +275,16 @@ async function leerCorrecciones(env) {
   return de;
 }
 
-async function usoDeHoy(env) {
+export async function usoDeHoy(env) {
   if (!env.DB) return null;
   const filas = await env.DB.batch(
     PROVEEDORES.map((p) => env.DB.prepare('SELECT usos FROM uso_ia WHERE fecha = ? AND proveedor = ?').bind(p.hoy(), p.id)),
   );
   return Object.fromEntries(PROVEEDORES.map((p, i) => [p.id, filas[i].results[0]?.usos ?? 0]));
 }
+
+/** Las fotos de hoy se leen antes de que esta cuente: se le suma. */
+export const sumarUso = (antes, usos) => antes && Object.fromEntries(Object.entries(antes).map(([ia, n]) => [ia, n + (usos[ia] ?? 0)]));
 
 /** Para la pantalla de estado: fotos de hoy por IA y cuánto lleva la de respaldo de su tope gratis. */
 export async function usoDeIa(env) {
@@ -297,12 +298,6 @@ export async function usoDeIa(env) {
 }
 
 // ---------- Rutas ----------
-
-// Rutas nuevas: exigen siempre el código del dispositivo (no basta con venir de la web vieja).
-export async function soloDispositivo(request, env) {
-  if (!request.headers.has(ENCABEZADO_DISPOSITIVO)) return json({ ok: false, error: 'Falta el código del dispositivo.' }, 401);
-  return verificarAcceso(request, env);
-}
 
 /** Corta el cuerpo en fotos según `?tamanos=` (bytes de cada una). null si no cuadra. */
 export function separarFotos(bytes, tamanos) {
@@ -318,7 +313,7 @@ export function separarFotos(bytes, tamanos) {
  * Recibe las fotos y se las pasa a la IA. El cuerpo es una foto, o varias del mismo artículo pegadas una
  * tras otra con `?tamanos=12345,23456`; siempre es una sola consulta. Con `?nueva=1` (cámara en vivo) no se busca
  * ni se guarda en la memoria: se acaba de tomar y no se va a repetir. `que` dice qué se busca:
- * { version, pregunta(fotos), esquema(fotos), leer(texto), completar?(valor), mientras?(env) }.
+ * { version, pregunta(fotos), esquema(fotos), leer(texto), completar?(valor), mientras?(env), maximo? }.
  * `mientras` es lo que se necesita para contestar y se puede ir leyendo a la vez; no debe fallar.
  * → { error: Response } o { valor, proveedor, cache, usos, mientras }; `usos` = consultas de esta foto a cada IA.
  */
@@ -330,9 +325,6 @@ export async function verFotos(request, env, que) {
   const pesa = Number(request.headers.get('content-length'));
   const cuerpo = TIPOS.includes(tipo) && pesa > 0 && pesa <= MAX_FOTOS * MAX_BYTES ? request.arrayBuffer().catch(() => null) : null;
   const hayGemini = gemini.disponible(env).catch(() => true);
-  const sinPermiso = await soloDispositivo(request, env);
-  if (sinPermiso) return { error: sinPermiso };
-
   if (!TIPOS.includes(tipo)) return alto('Manda una foto (JPG, PNG o WebP)', 415);
   const mientras = que.mientras?.(env);
   const bytes = new Uint8Array((await (cuerpo ?? request.arrayBuffer())) ?? 0);
@@ -413,16 +405,12 @@ export async function reconocer(request, env) {
   if (r.error) return r.error;
   const [correcciones, antes] = await r.mientras;
   const objetos = r.valor.map((o) => ({ ...o, corregidos: correcciones.get(normalizar(o.nombre)) ?? [] }));
-  // Se leyó antes de que esta foto contara: se le suma.
-  const uso = antes && Object.fromEntries(Object.entries(antes).map(([ia, n]) => [ia, n + (r.usos[ia] ?? 0)]));
-  return json({ ok: true, objetos, proveedor: r.proveedor, cache: r.cache, uso });
+  return json({ ok: true, objetos, proveedor: r.proveedor, cache: r.cache, uso: sumarUso(antes, r.usos) });
 }
 
 /** POST /api/correcciones { ia, correcto }: la IA dijo una cosa y era otra. */
 export async function corregir(request, env) {
   if (request.method !== 'POST') return json({ ok: false, error: 'Usa POST' }, 405);
-  const sinPermiso = await soloDispositivo(request, env);
-  if (sinPermiso) return sinPermiso;
   if (!env.DB) return json({ ok: false, error: 'Falta configurar la base de datos (D1)' }, 500);
   const c = await request.json().catch(() => null);
   const ia = normalizar(c?.ia).slice(0, 120);
